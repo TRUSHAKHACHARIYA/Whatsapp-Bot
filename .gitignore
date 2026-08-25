@@ -19,8 +19,6 @@ htmlcov/
 .ruff_cache/
 
 # Environment
-.env
-.env.local
 .env.*.local
 !.env.example
 
@@ -50,7 +48,6 @@ redis_data/
 
 # IDE
 .idea/
-.vscode/
 *.swp
 *.swo
 .DS_Store
@@ -69,3 +66,4 @@ coverage.xml
 
 # Alembic
 migrations/versions/__pycache__/
+config.bat
