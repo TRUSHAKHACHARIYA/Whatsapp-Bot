@@ -2,7 +2,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.database.session import get_db
 from app.database.models import Tenant, User, UserRole
 from app.auth.dependencies import get_current_user, require_admin_or_owner, require_owner
 from app.auth.service import hash_password
+from app.core.email import send_team_invite_email
 
 router = APIRouter(prefix="/tenants", tags=["tenants"])
 
@@ -29,7 +30,7 @@ class InviteTeamMember(BaseModel):
     name: str
     email: EmailStr
     role: UserRole
-    password: str  # In production: send invite email instead
+    password: str = Field(min_length=8)
 
 
 class UpdateTeamMember(BaseModel):
@@ -165,6 +166,11 @@ async def invite_team_member(
     db.add(user)
     await db.commit()
     await db.refresh(user)
+
+    tenant = await db.get(Tenant, current_user.tenant_id)
+    if tenant:
+        await send_team_invite_email(user.email, current_user.name, tenant.name, tenant.slug)
+
     return {"id": str(user.id), "email": user.email, "role": user.role}
 
 

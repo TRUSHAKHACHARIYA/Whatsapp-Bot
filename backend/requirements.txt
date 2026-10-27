@@ -17,3 +17,4 @@ razorpay==1.4.1
 boto3==1.34.110
 python-multipart==0.0.9
 aiofiles==23.2.1
+aiosmtplib==3.0.1

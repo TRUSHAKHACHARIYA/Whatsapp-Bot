@@ -1,12 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 import re
 
+from app.core.config import settings
+from app.core.email import send_password_reset_email
 from app.database.session import get_db
 from app.database.models import User, Tenant
 from app.auth import service
@@ -21,7 +23,7 @@ class SignupRequest(BaseModel):
     company_name: str
     owner_name: str
     owner_email: EmailStr
-    password: str
+    password: str = Field(min_length=8)
 
     def derive_slug(self) -> str:
         slug = re.sub(r"[^a-z0-9]", "-", self.company_name.lower())
@@ -53,7 +55,7 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirm(BaseModel):
     token: str
-    new_password: str
+    new_password: str = Field(min_length=8)
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -146,8 +148,22 @@ async def refresh_token(payload: RefreshRequest, db: AsyncSession = Depends(get_
 
 @router.post("/password-reset/request")
 async def request_password_reset(payload: PasswordResetRequest, db: AsyncSession = Depends(get_db)):
-    # In production: generate token, save to DB, send email
-    # For MVP: return success always (don't leak user existence)
+    # Always return the same generic message regardless of outcome — never
+    # leak whether an email/tenant_slug combination exists.
+    tenant_result = await db.execute(select(Tenant).where(Tenant.slug == payload.tenant_slug))
+    tenant = tenant_result.scalar_one_or_none()
+
+    if tenant:
+        user = await service.get_user_by_email(db, payload.email, tenant.id)
+        if user and user.is_active:
+            import secrets
+            user.reset_token = secrets.token_urlsafe(32)
+            user.reset_token_expires = datetime.utcnow() + timedelta(
+                minutes=settings.PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
+            )
+            await db.commit()
+            await send_password_reset_email(user.email, user.reset_token)
+
     return {"message": "If the email exists, a reset link has been sent."}
 
 

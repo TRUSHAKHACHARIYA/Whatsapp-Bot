@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     EMAIL_FROM: str = "noreply@wapisend.com"
 
+    # Frontend (used to build links in outbound emails)
+    FRONTEND_URL: str = "http://localhost:3000"
+    PASSWORD_RESET_TOKEN_EXPIRE_MINUTES: int = 60
+
     # CORS
     ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "https://app.wapisend.com"]
 

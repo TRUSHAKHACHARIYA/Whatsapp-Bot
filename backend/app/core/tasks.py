@@ -307,6 +307,7 @@ def send_subscription_reminders():
     async def _run():
         from app.database.session import AsyncSessionLocal
         from app.database.models import Subscription, SubscriptionStatus, Tenant, User, UserRole
+        from app.core.email import send_subscription_expiry_email
         from sqlalchemy import select
 
         async with AsyncSessionLocal() as db:
@@ -336,8 +337,10 @@ def send_subscription_reminders():
                 )
                 owner = owner_result.scalar_one_or_none()
                 if owner:
-                    # In production: send email via SMTP/SES
-                    print(f"[Reminder] Subscription expiring for {owner.email} on {sub.current_period_end}")
+                    tenant = await db.get(Tenant, sub.tenant_id)
+                    await send_subscription_expiry_email(
+                        owner.email, tenant.name if tenant else "your workspace", sub.current_period_end
+                    )
                     reminded.append(owner.email)
 
             return {"reminded": reminded, "count": len(reminded)}
