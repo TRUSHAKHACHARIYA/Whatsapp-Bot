@@ -1,20 +1,20 @@
-fastapi==0.111.0
+fastapi==0.168.4
+starlette==1.11.2
 uvicorn[standard]==0.29.0
 sqlalchemy==2.0.30
 asyncpg==0.29.0
 alembic==1.13.1
-pydantic==2.7.1
-pydantic-settings==2.3.0
-pydantic[email]==2.7.1
+pydantic==2.14.4
+pydantic-settings==2.16.4
+pydantic[email]==2.14.4
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1  # pin: passlib 1.7.4's bcrypt self-test breaks on bcrypt>=4.1 (removed __about__.__version__)
-PyJWT==2.8.0
+PyJWT==2.15.1
 httpx==0.27.0
 celery[redis]==5.4.0
 kombu==5.4.2  # newer versions need a redis client that celery 5.4 does not allow
 redis==5.0.4
-razorpay==1.4.1
-setuptools<81  # razorpay 1.4.1 imports pkg_resources, which Python 3.12 images do not ship
+razorpay==2.0.2
 boto3==1.34.110
-python-multipart==0.0.9
+python-multipart==0.0.37
 aiofiles==23.2.1

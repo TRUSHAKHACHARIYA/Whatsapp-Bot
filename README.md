@@ -8,7 +8,7 @@ Multi-tenant WhatsApp Business SaaS platform for small businesses.
 
 | Layer | Tech |
 |---|---|
-| Frontend | Next.js 14, TypeScript, Tailwind CSS, React Query, Zustand |
+| Frontend | Next.js 16, TypeScript, Tailwind CSS, React Query, Zustand |
 | Backend | FastAPI, SQLAlchemy (async), Pydantic v2 |
 | Database | PostgreSQL 16 |
 | Cache / Queue | Redis 7, Celery |
