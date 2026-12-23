@@ -1,7 +1,17 @@
-version: "3.9"
+# Production. Only nginx is reachable from outside the host.
+
+x-backend: &backend
+  image: ghcr.io/trushakhachariya/whatsapp-bot-backend:latest
+  build: ./backend
+  restart: unless-stopped
+  env_file: ./backend/.env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/wapisend
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    CELERY_RESULT_BACKEND: redis://redis:6379/2
 
 services:
-  # ─── PostgreSQL ─────────────────────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
     container_name: wapisend_db
@@ -9,83 +19,72 @@ services:
     environment:
       POSTGRES_DB: wapisend
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      # Only takes effect when the volume is first created
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  # ─── Redis ──────────────────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     container_name: wapisend_redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
 
-  # ─── Backend ────────────────────────────────────────────────────────────────
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *backend
     container_name: wapisend_backend
-    restart: unless-stopped
-    env_file: ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/wapisend
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
-      CELERY_RESULT_BACKEND: redis://redis:6379/2
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_started
-    volumes:
-      - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    # Keep one process: live inbox connections are held in memory
+    command: sh -c "python scripts/migrate.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
-  # ─── Celery Worker ──────────────────────────────────────────────────────────
   celery_worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *backend
     container_name: wapisend_celery
-    restart: unless-stopped
-    env_file: ./backend/.env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/wapisend
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/1
     depends_on:
-      - backend
-      - redis
-    command: celery -A app.core.celery_app worker --loglevel=info --concurrency=4
+      backend:
+        condition: service_healthy
+    command: celery -A app.core.celery_app worker --loglevel=info --concurrency=4 -Q celery,campaigns
 
-  # ─── Frontend ───────────────────────────────────────────────────────────────
+  # Starts scheduled campaigns and subscription reminders. Run exactly one.
+  celery_beat:
+    <<: *backend
+    container_name: wapisend_celery_beat
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: celery -A app.core.celery_app beat --loglevel=info
+
   frontend:
+    image: ghcr.io/trushakhachariya/whatsapp-bot-frontend:latest
     build:
       context: ./frontend
-      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: /api
     container_name: wapisend_frontend
     restart: unless-stopped
-    environment:
-      NEXT_PUBLIC_API_URL: http://backend:8000/api
-    ports:
-      - "3000:3000"
-    depends_on:
-      - backend
 
-  # ─── Nginx ──────────────────────────────────────────────────────────────────
   nginx:
     image: nginx:alpine
     container_name: wapisend_nginx

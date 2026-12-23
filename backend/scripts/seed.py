@@ -4,14 +4,13 @@ Run: docker compose exec backend python scripts/seed.py
 """
 import asyncio
 import uuid
-from datetime import datetime, timedelta
-
-from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import timedelta
 
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.core.utils import utcnow
 from app.database.session import AsyncSessionLocal
 from app.database.models import (
     Tenant, User, UserRole, WhatsAppAccount, Contact,
@@ -50,8 +49,8 @@ async def seed():
             max_agents=10,
             max_conversations_per_month=10000,
             max_whatsapp_numbers=3,
-            current_period_start=datetime.utcnow(),
-            current_period_end=datetime.utcnow() + timedelta(days=30),
+            current_period_start=utcnow(),
+            current_period_end=utcnow() + timedelta(days=30),
         )
         db.add(subscription)
 
@@ -147,7 +146,7 @@ async def seed():
                 assigned_agent_id=agent_id,
                 status=status,
                 bot_active=bot_active,
-                last_message_at=datetime.utcnow() - timedelta(minutes=5),
+                last_message_at=utcnow() - timedelta(minutes=5),
                 last_message_preview=preview,
                 unread_count=1 if status != ConversationStatus.RESOLVED else 0,
             )
@@ -357,9 +356,9 @@ async def seed():
                 delivered_count=delivered,
                 read_count=read,
                 failed_count=failed,
-                scheduled_at=datetime.utcnow() + timedelta(days=2) if status == CampaignStatus.SCHEDULED else None,
-                started_at=datetime.utcnow() - timedelta(days=7) if status == CampaignStatus.COMPLETED else None,
-                completed_at=datetime.utcnow() - timedelta(days=6) if status == CampaignStatus.COMPLETED else None,
+                scheduled_at=utcnow() + timedelta(days=2) if status == CampaignStatus.SCHEDULED else None,
+                started_at=utcnow() - timedelta(days=7) if status == CampaignStatus.COMPLETED else None,
+                completed_at=utcnow() - timedelta(days=6) if status == CampaignStatus.COMPLETED else None,
             )
             db.add(campaign)
         print(f"  ✓ Campaigns: {len(campaigns_data)} created")
@@ -370,10 +369,10 @@ async def seed():
         print("✅ Seed complete!")
         print("")
         print("  Login credentials:")
-        print(f"  ┌─ Company Slug : acme-furniture")
-        print(f"  ├─ Owner Email  : raj@acmefurniture.com")
-        print(f"  ├─ Agent Email  : aisha@acmefurniture.com")
-        print(f"  └─ Password     : demo1234  (all users)")
+        print("  ┌─ Company Slug : acme-furniture")
+        print("  ├─ Owner Email  : raj@acmefurniture.com")
+        print("  ├─ Agent Email  : aisha@acmefurniture.com")
+        print("  └─ Password     : demo1234  (all users)")
         print("")
         print("  API docs: http://localhost:8000/api/docs (DEBUG mode only)")
         print("  App:      http://localhost:3000")

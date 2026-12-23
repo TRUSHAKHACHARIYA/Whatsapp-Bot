@@ -22,7 +22,8 @@ async def get_current_user(
     try:
         payload = decode_token(token)
         user_id: str = payload.get("sub")
-        if not user_id:
+        # A refresh token is long-lived and must not work as an access token.
+        if not user_id or payload.get("type") != "access":
             raise credentials_exception
     except Exception:
         raise credentials_exception

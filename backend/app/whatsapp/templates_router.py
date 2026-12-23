@@ -3,7 +3,6 @@ WhatsApp Templates router.
 Lists approved templates from Meta, caches them locally, allows creation.
 """
 from typing import Optional
-from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException

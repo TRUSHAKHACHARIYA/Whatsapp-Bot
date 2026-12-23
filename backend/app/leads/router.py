@@ -1,7 +1,7 @@
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.database.session import get_db
 from app.database.models import Lead, Contact, User, LeadStage
-from app.auth.dependencies import get_current_user, require_any_agent
+from app.auth.dependencies import require_any_agent
 
 router = APIRouter(prefix="/leads", tags=["leads"])
 
@@ -32,19 +32,11 @@ class LeadUpdate(BaseModel):
     assigned_agent_id: Optional[UUID] = None
 
 
-class LeadOut(BaseModel):
-    id: UUID
-    contact_id: UUID
-    stage: LeadStage
-    source: Optional[str]
-    notes: Optional[str]
-    value: Optional[float]
-    assigned_agent_id: Optional[UUID]
-    contact_name: Optional[str]
-    contact_phone: Optional[str]
-
-    class Config:
-        from_attributes = True
+async def check_assignee(db: AsyncSession, agent_id: Optional[UUID], tenant_id: UUID) -> None:
+    if agent_id:
+        agent = await db.get(User, agent_id)
+        if not agent or agent.tenant_id != tenant_id:
+            raise HTTPException(status_code=404, detail="Agent not found.")
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -54,6 +46,7 @@ async def list_leads(
     stage: Optional[LeadStage] = None,
     assigned_to_me: bool = False,
     search: Optional[str] = None,
+    contact_id: Optional[UUID] = None,
     skip: int = 0,
     limit: int = 50,
     db: AsyncSession = Depends(get_db),
@@ -69,6 +62,8 @@ async def list_leads(
 
     if stage:
         query = query.where(Lead.stage == stage)
+    if contact_id:
+        query = query.where(Lead.contact_id == contact_id)
     if assigned_to_me:
         query = query.where(Lead.assigned_agent_id == current_user.id)
     if search:
@@ -129,6 +124,7 @@ async def create_lead(
     if not contact or contact.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Contact not found.")
 
+    await check_assignee(db, payload.assigned_agent_id, current_user.tenant_id)
     lead = Lead(tenant_id=current_user.tenant_id, **payload.model_dump())
     db.add(lead)
     await db.commit()
@@ -147,7 +143,10 @@ async def update_lead(
     if not lead or lead.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Lead not found.")
 
+    await check_assignee(db, payload.assigned_agent_id, current_user.tenant_id)
     for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "stage" and value is None:
+            continue
         setattr(lead, field, value)
 
     await db.commit()

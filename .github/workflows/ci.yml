@@ -8,7 +8,7 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE_NAME: trushakhachariya/whatsapp-bot  # image names must be lowercase
 
 jobs:
   # ── Backend Tests ────────────────────────────────────────────────────────────
@@ -48,25 +48,18 @@ jobs:
         run: |
           cd backend
           pip install -r requirements.txt
-          pip install pytest pytest-asyncio httpx
+          pip install pytest pytest-asyncio
 
-      - name: Run migrations
-        run: |
-          cd backend
-          DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/wapisend_test \
-          alembic upgrade head
-        env:
-          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/wapisend_test
-
+      # The test suite builds its schema from the migrations
       - name: Run tests
         run: |
           cd backend
           pytest tests/ -v --tb=short
+          alembic check  # models and migrations must agree
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/wapisend_test
           REDIS_URL: redis://localhost:6379/0
           SECRET_KEY: test-secret-key-for-ci
-          WHATSAPP_VERIFY_TOKEN: test-verify-token
 
   # ── Frontend Type Check ───────────────────────────────────────────────────
   test-frontend:
@@ -89,6 +82,11 @@ jobs:
 
       - name: Lint
         run: cd frontend && npm run lint
+
+      - name: Build
+        run: cd frontend && npm run build
+        env:
+          NEXT_PUBLIC_API_URL: /api
 
   # ── Build & Push Images ──────────────────────────────────────────────────
   build-push:
@@ -148,6 +146,5 @@ jobs:
             git pull origin main
             docker compose pull
             docker compose up -d --no-build
-            docker compose exec -T backend alembic upgrade head
             docker image prune -f
             echo "Deployed at $(date)"
