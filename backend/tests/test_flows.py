@@ -500,3 +500,44 @@ class TestData:
     def test_normalize_phone(self):
         assert normalize_phone("0091 90000-00001") == normalize_phone("919000000001") == "+919000000001"
         assert normalize_phone("abc") == normalize_phone(None) == ""
+
+
+async def test_template_is_submitted_with_examples_and_meta_errors_are_readable(client, auth_headers, customer, monkeypatch):
+    from app.whatsapp import templates_router
+
+    sent = []
+    answers = [
+        httpx.Response(200, json={"id": "1", "status": "PENDING"}),
+        httpx.Response(400, json={"error": {"message": "Invalid parameter", "error_user_msg": "Name already used"}}),
+    ]
+
+    def meta(request):
+        sent.append(json.loads(request.content))
+        return answers.pop(0)
+
+    class MetaHttpx:
+        HTTPError = httpx.HTTPError
+        HTTPStatusError = httpx.HTTPStatusError
+
+        @staticmethod
+        def AsyncClient():
+            return httpx.AsyncClient(transport=httpx.MockTransport(meta))
+
+    monkeypatch.setattr(templates_router, "httpx", MetaHttpx)
+    template = {
+        "name": "Diwali Offer",
+        "header": {"format": "TEXT", "text": "Sale"},
+        "body": "Hi {{1}}, {{2}} off",
+        "body_examples": ["Priya", "20%"],
+    }
+    res = await client.post("/api/templates/", headers=auth_headers, json=template)
+    assert res.status_code < 300, res.text
+    assert sent[0]["name"] == "diwali_offer"
+    assert sent[0]["components"] == [
+        {"type": "HEADER", "format": "TEXT", "text": "Sale"},
+        {"type": "BODY", "text": "Hi {{1}}, {{2}} off", "example": {"body_text": [["Priya", "20%"]]}},
+    ]
+
+    res = await client.post("/api/templates/", headers=auth_headers, json=template)
+    assert res.status_code == 400
+    assert res.json()["detail"] == "Name already used"

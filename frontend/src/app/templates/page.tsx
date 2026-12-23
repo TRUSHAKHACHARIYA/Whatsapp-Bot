@@ -4,8 +4,9 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { FileCode, Plus, Trash2, CheckCircle, Clock, XCircle, RefreshCw } from "lucide-react";
 import { apiClient } from "@/services/api";
-import { Button, Modal, EmptyState, Card, Spinner } from "@/components/ui";
+import { Button, Input, Modal, EmptyState, Card, Spinner } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { toast } from "sonner";
 import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
@@ -36,8 +37,9 @@ export default function TemplatesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [filterStatus, setFilterStatus] = useState<string>("ALL");
 
-  const { data, isLoading, refetch, isRefetching } = useQuery({
-    queryKey: ["templates"],
+  const { data, isLoading, error, refetch, isRefetching } = useQuery({
+    queryKey: ["templates", "all"],
+    retry: false,
     queryFn: () => apiClient.get("/templates/").then((r) => r.data),
   });
 
@@ -47,7 +49,7 @@ export default function TemplatesPage() {
       qc.invalidateQueries({ queryKey: ["templates"] });
       toast.success("Template deleted.");
     },
-    onError: (err: any) => toast.error(err.response?.data?.detail || "Failed to delete template."),
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, "Failed to delete template.")),
   });
 
   const templates: Template[] = data?.templates || [];
@@ -120,6 +122,12 @@ export default function TemplatesPage() {
         {/* Template grid */}
         {isLoading ? (
           <div className="flex justify-center py-12"><Spinner /></div>
+        ) : error ? (
+          <EmptyState
+            icon={<FileCode size={36} />}
+            title="Templates could not be loaded"
+            description={getApiErrorMessage(error, "Meta did not return your templates.")}
+          />
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={<FileCode size={36} />}
@@ -228,6 +236,8 @@ function CreateTemplateModal({
     body: "",
     footer: "",
   });
+  const [examples, setExamples] = useState<string[]>([]);
+  const variableCount = Math.max(0, ...Array.from(form.body.matchAll(/\{\{(\d+)\}\}/g), (m) => Number(m[1])));
   const [loading, setLoading] = useState(false);
 
   const handleCreate = async () => {
@@ -239,16 +249,22 @@ function CreateTemplateModal({
       toast.error("Template name must be lowercase letters, numbers and underscores only.");
       return;
     }
+    const bodyExamples = Array.from({ length: variableCount }, (_, i) => (examples[i] || "").trim());
+    if (bodyExamples.some((e) => !e)) {
+      toast.error("Give an example for every variable. Meta needs them for the review.");
+      return;
+    }
     setLoading(true);
     try {
       const payload: any = {
+        body_examples: bodyExamples,
         name: form.name,
         language: form.language,
         category: form.category,
         body: form.body,
       };
       if (form.header_text) {
-        payload.header = { type: "TEXT", text: form.header_text };
+        payload.header = { format: "TEXT", text: form.header_text };
       }
       if (form.footer) {
         payload.footer = form.footer;
@@ -256,8 +272,8 @@ function CreateTemplateModal({
       await apiClient.post("/templates/", payload);
       toast.success("Template submitted for Meta review. It will be approved within 24 hours.");
       onCreated();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to create template.");
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, "Failed to create template."));
     } finally {
       setLoading(false);
     }
@@ -337,6 +353,16 @@ function CreateTemplateModal({
           />
           <p className="text-xs text-gray-400 mt-1">Use {"{{1}}"}, {"{{2}}"} etc. for dynamic variables.</p>
         </div>
+
+        {Array.from({ length: variableCount }, (_, i) => (
+          <Input
+            key={i}
+            label={`Example for {{${i + 1}}}`}
+            value={examples[i] || ""}
+            onChange={(e) => setExamples((prev) => { const next = [...prev]; next[i] = e.target.value; return next; })}
+            placeholder={i === 0 ? "e.g. Priya" : ""}
+          />
+        ))}
 
         <div>
           <label className="block text-xs text-gray-500 mb-1">Footer (optional)</label>

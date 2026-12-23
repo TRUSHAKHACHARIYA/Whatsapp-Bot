@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -15,7 +16,7 @@ const schema = z.object({
   company_name: z.string().min(2, "Company name must be at least 2 characters"),
   owner_name: z.string().min(2, "Your name is required"),
   owner_email: z.string().email("Enter a valid email address"),
-  password: z.string().min(8, "Password must be at least 8 characters"),
+  password: z.string().min(8, "Password must be at least 8 characters").max(72, "Password can be at most 72 characters"),
   confirm_password: z.string(),
 }).refine((d) => d.password === d.confirm_password, {
   message: "Passwords do not match",
@@ -53,7 +54,7 @@ export default function SignupPage() {
       });
       const { access_token, refresh_token, user } = res.data;
       login(user, access_token, refresh_token);
-      toast.success("Welcome to WapiSend! Your workspace is ready.");
+      toast.success(`Your workspace is ready. Sign in next time with the company slug "${user.tenant_slug}".`, { duration: 15_000 });
       router.push("/dashboard");
     } catch (err: unknown) {
       toast.error(getApiErrorMessage(err, "Registration failed. Please try again."));
@@ -100,15 +101,15 @@ export default function SignupPage() {
             <h1 className="text-xl font-semibold text-gray-900">Create your workspace</h1>
             <p className="text-sm text-gray-500 mt-1">
               Already have one?{" "}
-              <a href="/login" className="text-green-600 hover:underline">Sign in</a>
+              <Link href="/login" className="text-green-600 hover:underline">Sign in</Link>
             </p>
           </div>
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Company Name</label>
+              <label htmlFor="company_name" className="block text-xs text-gray-500 mb-1">Company Name</label>
               <input
-                {...register("company_name")}
+                {...register("company_name")} id="company_name"
                 placeholder="Acme Furniture Store"
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 bg-white"
               />
@@ -116,9 +117,9 @@ export default function SignupPage() {
             </div>
 
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Your Name</label>
+              <label htmlFor="owner_name" className="block text-xs text-gray-500 mb-1">Your Name</label>
               <input
-                {...register("owner_name")}
+                {...register("owner_name")} id="owner_name"
                 placeholder="Raj Kumar"
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 bg-white"
               />
@@ -126,9 +127,9 @@ export default function SignupPage() {
             </div>
 
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Work Email</label>
+              <label htmlFor="owner_email" className="block text-xs text-gray-500 mb-1">Work Email</label>
               <input
-                {...register("owner_email")}
+                {...register("owner_email")} id="owner_email"
                 type="email"
                 placeholder="raj@acmefurniture.com"
                 className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 bg-white"
@@ -138,9 +139,9 @@ export default function SignupPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Password</label>
+                <label htmlFor="password" className="block text-xs text-gray-500 mb-1">Password</label>
                 <input
-                  {...register("password")}
+                  {...register("password")} id="password"
                   type="password"
                   placeholder="Min 8 characters"
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 bg-white"
@@ -148,9 +149,9 @@ export default function SignupPage() {
                 {errors.password && <p className="text-xs text-red-500 mt-1">{errors.password.message}</p>}
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Confirm Password</label>
+                <label htmlFor="confirm_password" className="block text-xs text-gray-500 mb-1">Confirm Password</label>
                 <input
-                  {...register("confirm_password")}
+                  {...register("confirm_password")} id="confirm_password"
                   type="password"
                   placeholder="Repeat password"
                   className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400 bg-white"
@@ -167,12 +168,6 @@ export default function SignupPage() {
               {loading && <Loader2 size={14} className="animate-spin" />}
               Start Free Trial
             </button>
-
-            <p className="text-center text-xs text-gray-400">
-              By signing up, you agree to our{" "}
-              <a href="/terms" className="underline">Terms</a> and{" "}
-              <a href="/privacy" className="underline">Privacy Policy</a>
-            </p>
           </form>
         </div>
       </div>

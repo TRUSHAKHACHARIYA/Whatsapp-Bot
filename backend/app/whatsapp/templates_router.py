@@ -15,6 +15,16 @@ from app.database.session import get_db
 from app.database.models import WhatsAppAccount, User
 from app.auth.dependencies import get_current_user, require_admin_or_owner
 
+
+def meta_error(exc: httpx.HTTPStatusError) -> str:
+    """Meta's own explanation, without the JSON around it."""
+    try:
+        error = exc.response.json()["error"]
+        return error.get("error_user_msg") or error["message"]
+    except (ValueError, KeyError, TypeError):
+        return f"Meta answered with status {exc.response.status_code}."
+
+
 router = APIRouter(prefix="/templates", tags=["templates"])
 
 
@@ -22,8 +32,10 @@ class TemplateCreate(BaseModel):
     name: str
     language: str = "en"
     category: str = "MARKETING"  # MARKETING | UTILITY | AUTHENTICATION
-    header: Optional[dict] = None  # {"type": "TEXT", "text": "Hello"}
+    header: Optional[dict] = None  # {"format": "TEXT", "text": "Hello"}
     body: str
+    # One sample per {{n}} in the body; Meta requires them for its review
+    body_examples: list[str] = []
     footer: Optional[str] = None
     buttons: Optional[list[dict]] = None
 
@@ -55,9 +67,9 @@ async def list_templates(
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=502, detail=f"Meta API error: {e.response.text}")
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch templates: {str(e)}")
+        raise HTTPException(status_code=502, detail=meta_error(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not reach Meta. Please try again.")
 
     templates = data.get("data", [])
     return {
@@ -96,8 +108,11 @@ async def create_template(
     # Build components
     components = []
     if payload.header:
-        components.append({"type": "HEADER", **payload.header})
-    components.append({"type": "BODY", "text": payload.body})
+        components.append({**payload.header, "type": "HEADER"})
+    body: dict = {"type": "BODY", "text": payload.body}
+    if payload.body_examples:
+        body["example"] = {"body_text": [payload.body_examples]}
+    components.append(body)
     if payload.footer:
         components.append({"type": "FOOTER", "text": payload.footer})
     if payload.buttons:
@@ -124,9 +139,9 @@ async def create_template(
             response.raise_for_status()
             return response.json()
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=400, detail=f"Meta rejected template: {e.response.text}")
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise HTTPException(status_code=400, detail=meta_error(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not reach Meta. Please try again.")
 
 
 @router.delete("/{template_name}")
@@ -157,4 +172,6 @@ async def delete_template(
             response.raise_for_status()
             return {"message": f"Template '{template_name}' deleted."}
     except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=400, detail=f"Meta error: {e.response.text}")
+        raise HTTPException(status_code=400, detail=meta_error(e))
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Could not reach Meta. Please try again.")

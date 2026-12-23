@@ -4,8 +4,9 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { HelpCircle, Plus, Search, Edit2, Trash2, Tag, TrendingUp } from "lucide-react";
 import { apiClient } from "@/services/api";
-import { Button, Modal, EmptyState, Card, Spinner } from "@/components/ui";
+import { Button, Modal, EmptyState, Card, Spinner, Toggle } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { toast } from "sonner";
 import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
@@ -159,26 +160,21 @@ export default function FAQPage() {
                             <div className="text-sm font-semibold text-gray-700">{faq.hit_count}</div>
                             <div className="text-[10px] text-gray-400">hits</div>
                           </div>
+                          <Toggle
+                            checked={faq.is_active}
+                            label={`Use "${faq.question}" in the bot`}
+                            onChange={() => toggleMutation.mutate({ id: faq.id, is_active: !faq.is_active })}
+                          />
                           <button
-                            onClick={() => toggleMutation.mutate({ id: faq.id, is_active: !faq.is_active })}
-                            className={cn(
-                              "relative w-8 h-4 rounded-full transition-colors",
-                              faq.is_active ? "bg-green-400" : "bg-gray-200"
-                            )}
-                          >
-                            <span className={cn(
-                              "absolute top-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform",
-                              faq.is_active ? "translate-x-4" : "translate-x-0.5"
-                            )} />
-                          </button>
-                          <button
+                            aria-label={`Edit ${faq.question}`}
                             onClick={() => setEditFAQ(faq)}
                             className="p-1.5 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-50"
                           >
                             <Edit2 size={12} />
                           </button>
                           <button
-                            onClick={() => deleteMutation.mutate(faq.id)}
+                            aria-label={`Delete ${faq.question}`}
+                            onClick={() => { if (window.confirm("Delete this FAQ?")) deleteMutation.mutate(faq.id); }}
                             className="p-1.5 rounded text-gray-400 hover:text-red-500 hover:bg-red-50"
                           >
                             <Trash2 size={12} />
@@ -250,12 +246,13 @@ export default function FAQPage() {
         </div>
       </div>
 
-      <FAQModal
+      {(createOpen || editFAQ) && <FAQModal
+        key={editFAQ?.id || "new"}
         faq={createOpen ? null : editFAQ}
-        open={createOpen || !!editFAQ}
+        open
         onClose={() => { setCreateOpen(false); setEditFAQ(null); }}
         onSaved={() => { setCreateOpen(false); setEditFAQ(null); qc.invalidateQueries({ queryKey: ["faqs"] }); qc.invalidateQueries({ queryKey: ["faq-categories"] }); }}
-      />
+      />}
     </AppLayout>
   );
 }
@@ -275,16 +272,6 @@ function FAQModal({
     category: faq?.category || "",
   });
   const [loading, setLoading] = useState(false);
-
-  // Sync form when faq changes
-  useState(() => {
-    setForm({
-      question: faq?.question || "",
-      answer: faq?.answer || "",
-      keywords: faq?.keywords?.join(", ") || "",
-      category: faq?.category || "",
-    });
-  });
 
   const handleSave = async () => {
     if (!form.question.trim() || !form.answer.trim()) {
@@ -307,8 +294,8 @@ function FAQModal({
         toast.success("FAQ created.");
       }
       onSaved();
-    } catch {
-      toast.error("Failed to save FAQ.");
+    } catch (err) {
+      toast.error(getApiErrorMessage(err, "Failed to save FAQ."));
     } finally {
       setLoading(false);
     }
@@ -318,8 +305,8 @@ function FAQModal({
     <Modal open={open} onClose={onClose} title={faq ? "Edit FAQ" : "Add FAQ"} width="max-w-lg">
       <div className="space-y-4">
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Question</label>
-          <input
+          <label htmlFor="faq-question" className="block text-xs text-gray-500 mb-1">Question</label>
+          <input id="faq-question"
             value={form.question}
             onChange={(e) => setForm({ ...form, question: e.target.value })}
             placeholder="e.g. What are your store timings?"
@@ -327,8 +314,8 @@ function FAQModal({
           />
         </div>
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Answer</label>
-          <textarea
+          <label htmlFor="faq-answer" className="block text-xs text-gray-500 mb-1">Answer</label>
+          <textarea id="faq-answer"
             value={form.answer}
             onChange={(e) => setForm({ ...form, answer: e.target.value })}
             rows={4}
@@ -337,8 +324,8 @@ function FAQModal({
           />
         </div>
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Keywords (comma separated)</label>
-          <input
+          <label htmlFor="faq-keywords-comma-separated" className="block text-xs text-gray-500 mb-1">Keywords (comma separated)</label>
+          <input id="faq-keywords-comma-separated"
             value={form.keywords}
             onChange={(e) => setForm({ ...form, keywords: e.target.value })}
             placeholder="timing, hours, open, close"
@@ -347,8 +334,8 @@ function FAQModal({
           <p className="text-xs text-gray-400 mt-1">Bot matches incoming messages against these keywords.</p>
         </div>
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Category (optional)</label>
-          <input
+          <label htmlFor="faq-category-optional" className="block text-xs text-gray-500 mb-1">Category (optional)</label>
+          <input id="faq-category-optional"
             value={form.category}
             onChange={(e) => setForm({ ...form, category: e.target.value })}
             placeholder="General, Pricing, Product, Support…"

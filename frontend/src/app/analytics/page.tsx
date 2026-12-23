@@ -4,14 +4,29 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  LineChart, Line, PieChart, Pie, Cell, Legend,
+  PieChart, Pie, Cell, Legend,
 } from "recharts";
-import { analyticsApi } from "@/services/api";
+import { format, parseISO } from "date-fns";
+import { analyticsApi, leadsApi } from "@/services/api";
 import { Avatar, Card, Spinner } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
-const COLORS = ["#25D366", "#378ADD", "#EF9F27", "#D85A30", "#888780"];
+const COLORS = ["#25D366", "#378ADD"];
+
+const LEAD_STAGES = [
+  { stage: "new", name: "New", color: "#378ADD" },
+  { stage: "qualified", name: "Qualified", color: "#8B5CF6" },
+  { stage: "contacted", name: "Contacted", color: "#EF9F27" },
+  { stage: "won", name: "Won", color: "#25D366" },
+  { stage: "lost", name: "Lost", color: "#E24B4A" },
+];
+
+interface AgentStat {
+  agent_id: string;
+  name: string;
+  conversations: number;
+}
 
 export default function AnalyticsPage() {
   const [days, setDays] = useState(30);
@@ -31,11 +46,20 @@ export default function AnalyticsPage() {
     queryFn: () => analyticsApi.faqPerformance().then((r) => r.data),
   });
 
-  // Mock time-series data (replace with real endpoint in V2)
-  const messageTimeSeries = Array.from({ length: 7 }, (_, i) => ({
-    day: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i],
-    inbound: Math.floor(Math.random() * 300) + 100,
-    outbound: Math.floor(Math.random() * 400) + 150,
+  const { data: timeseries = [] } = useQuery<{ date: string; inbound: number; outbound: number }[]>({
+    queryKey: ["message-timeseries", days],
+    queryFn: () => analyticsApi.timeseries(days).then((r) => r.data),
+  });
+
+  const { data: leadStats } = useQuery<{ total: number; by_stage: Record<string, number> }>({
+    queryKey: ["lead-stats"],
+    queryFn: () => leadsApi.stats().then((r) => r.data),
+  });
+
+  // parseISO reads a bare date as local time, so the label is the same day the server counted.
+  const messageTimeSeries = timeseries.map((d) => ({
+    ...d,
+    day: format(parseISO(d.date), days <= 7 ? "EEE" : "d MMM"),
   }));
 
   const convPieData = [
@@ -43,13 +67,10 @@ export default function AnalyticsPage() {
     { name: "Agent Handled", value: stats?.conversations?.agent_handled || 0 },
   ];
 
-  const leadPieData = [
-    { name: "New", value: 84 },
-    { name: "Qualified", value: 61 },
-    { name: "Contacted", value: 47 },
-    { name: "Won", value: 96 },
-    { name: "Lost", value: 22 },
-  ];
+  const leadPieData = LEAD_STAGES.map(({ stage, name, color }) => ({
+    name, color, value: leadStats?.by_stage?.[stage] || 0,
+  }));
+  const maxConversations = Math.max(1, ...agentStats.map((a: AgentStat) => a.conversations));
 
   return (
     <AppLayout>
@@ -97,12 +118,12 @@ export default function AnalyticsPage() {
             {/* Charts row 1 */}
             <div className="grid grid-cols-3 gap-4">
               <Card className="col-span-2 p-5">
-                <div className="text-sm font-medium text-gray-900 mb-4">Message Volume (Last 7 Days)</div>
+                <div className="text-sm font-medium text-gray-900 mb-4">Message Volume (Last {days} Days)</div>
                 <ResponsiveContainer width="100%" height={200}>
-                  <BarChart data={messageTimeSeries} barSize={16}>
+                  <BarChart data={messageTimeSeries} maxBarSize={16}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
                     <XAxis dataKey="day" tick={{ fontSize: 11, fill: "#9ca3af" }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: "#9ca3af" }} axisLine={false} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "#9ca3af" }} axisLine={false} tickLine={false} />
                     <Tooltip
                       contentStyle={{ fontSize: 12, borderRadius: 8, border: "1px solid #f3f4f6" }}
                     />
@@ -115,7 +136,7 @@ export default function AnalyticsPage() {
 
               <Card className="p-5">
                 <div className="text-sm font-medium text-gray-900 mb-4">Bot vs Agent</div>
-                <ResponsiveContainer width="100%" height={200}>
+                {convPieData.every((d) => d.value === 0) ? <NoData /> : <ResponsiveContainer width="100%" height={200}>
                   <PieChart>
                     <Pie
                       data={convPieData}
@@ -133,25 +154,25 @@ export default function AnalyticsPage() {
                     <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
                     <Legend iconSize={8} wrapperStyle={{ fontSize: 11 }} />
                   </PieChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer>}
               </Card>
             </div>
 
             {/* Charts row 2 */}
             <div className="grid grid-cols-3 gap-4">
               <Card className="p-5">
-                <div className="text-sm font-medium text-gray-900 mb-4">Lead Pipeline</div>
-                <ResponsiveContainer width="100%" height={200}>
+                <div className="text-sm font-medium text-gray-900 mb-4">Lead Pipeline (All Time)</div>
+                {leadPieData.every((d) => d.value === 0) ? <NoData /> : <ResponsiveContainer width="100%" height={200}>
                   <PieChart>
                     <Pie data={leadPieData} cx="50%" cy="50%" outerRadius={80} paddingAngle={2} dataKey="value">
-                      {leadPipelineColors.map((color, i) => (
-                        <Cell key={i} fill={color} />
+                      {leadPieData.map(({ name, color }) => (
+                        <Cell key={name} fill={color} />
                       ))}
                     </Pie>
                     <Tooltip contentStyle={{ fontSize: 12, borderRadius: 8 }} />
                     <Legend iconSize={8} wrapperStyle={{ fontSize: 11 }} />
                   </PieChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer>}
               </Card>
 
               <Card className="col-span-2 p-5">
@@ -160,8 +181,7 @@ export default function AnalyticsPage() {
                   <p className="text-sm text-gray-400">No agent data yet.</p>
                 ) : (
                   <div className="space-y-3">
-                    {agentStats.map((agent: { agent_id: string; name: string; conversations: number }) => {
-                      const maxConv = Math.max(...agentStats.map((a: any) => a.conversations));
+                    {agentStats.map((agent: AgentStat) => {
                       return (
                         <div key={agent.agent_id} className="flex items-center gap-3">
                           <Avatar name={agent.name} size="sm" />
@@ -173,7 +193,7 @@ export default function AnalyticsPage() {
                             <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden">
                               <div
                                 className="h-full bg-green-400 rounded-full transition-all"
-                                style={{ width: `${(agent.conversations / maxConv) * 100}%` }}
+                                style={{ width: `${(agent.conversations / maxConversations) * 100}%` }}
                               />
                             </div>
                           </div>
@@ -225,4 +245,6 @@ export default function AnalyticsPage() {
   );
 }
 
-const leadPipelineColors = ["#378ADD", "#25D366", "#EF9F27", "#639922", "#E24B4A"];
+function NoData() {
+  return <div className="h-[200px] flex items-center justify-center text-sm text-gray-400">No data yet.</div>;
+}

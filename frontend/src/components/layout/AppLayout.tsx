@@ -2,13 +2,18 @@
 
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   LayoutDashboard, MessageSquare, Users, Megaphone, Bot,
   HelpCircle, FileText, BarChart2, CreditCard, Settings,
-  MessageCircle, Bell, LogOut, FileCode,
+  Bell, LogOut, FileCode, Contact,
 } from "lucide-react";
 import { cn, getInitials, avatarColor } from "@/lib/utils";
+import { applyTheme } from "@/lib/theme";
+import { BrandLogo } from "@/components/ui/BrandLogo";
+import { useTenant } from "@/hooks/useTenant";
+import { chatApi, MOCK_API } from "@/services/api";
 import { useAuthStore } from "@/store/auth.store";
 
 const NAV = [
@@ -17,6 +22,7 @@ const NAV = [
     items: [
       { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
       { label: "Inbox", href: "/inbox", icon: MessageSquare },
+      { label: "Contacts", href: "/contacts", icon: Contact },
       { label: "Leads", href: "/leads", icon: Users },
       { label: "Campaigns", href: "/campaigns", icon: Megaphone },
     ],
@@ -45,11 +51,30 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { user, isAuthenticated, logout } = useAuthStore();
 
-  useEffect(() => {
-    if (!isAuthenticated) router.push("/login");
-  }, [isAuthenticated, router]);
+  const queryClient = useQueryClient();
+  const { data: tenant } = useTenant();
 
-  if (!isAuthenticated || !user) return null;
+  // The saved session is only readable in the browser, so wait for the first
+  // render there. Otherwise reloading any page bounces through /login.
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+
+  useEffect(() => {
+    if (ready && !isAuthenticated) router.replace("/login");
+  }, [ready, isAuthenticated, router]);
+
+  useEffect(() => {
+    if (tenant) applyTheme(tenant.primary_color);
+  }, [tenant]);
+
+  if (!ready || !isAuthenticated || !user) return null;
+
+  const signOut = () => {
+    logout();
+    queryClient.clear(); // the next person to sign in must not see this workspace's data
+    applyTheme(null);
+    router.push("/login");
+  };
 
   const { bg, text } = avatarColor(user.name);
 
@@ -57,12 +82,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="flex h-screen bg-gray-50 overflow-hidden">
       <aside className="w-56 bg-white border-r border-gray-100 flex flex-col flex-shrink-0">
         <div className="flex items-center gap-2.5 px-4 py-4 border-b border-gray-100">
-          <div className="w-8 h-8 bg-green-500 rounded-lg flex items-center justify-center flex-shrink-0">
-            <MessageCircle size={16} className="text-white" />
-          </div>
+          <BrandLogo src={tenant?.logo_url} name={tenant?.name} />
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-gray-900 truncate">WapiSend</div>
-            <div className="text-[10px] text-gray-400 truncate">{user.tenant_name}</div>
+            <div className="text-sm font-semibold text-gray-900 truncate">
+              {tenant?.logo_url ? tenant.name : "WapiSend"}
+            </div>
+            {!tenant?.logo_url && (
+              <div className="text-[10px] text-gray-400 truncate">{tenant?.name || user.tenant_name}</div>
+            )}
           </div>
         </div>
 
@@ -95,7 +122,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="border-t border-gray-100 p-3">
-          <div className="flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-gray-50 cursor-pointer group">
+          <div className="flex items-center gap-2.5 px-2 py-2 rounded-lg hover:bg-gray-50">
             <div className={cn("w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium flex-shrink-0", bg, text)}>
               {getInitials(user.name)}
             </div>
@@ -104,8 +131,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="text-[10px] text-gray-400 capitalize">{user.role}</div>
             </div>
             <button
-              onClick={() => { logout(); router.push("/login"); }}
-              className="opacity-0 group-hover:opacity-100 transition-opacity text-gray-400 hover:text-red-500"
+              onClick={signOut}
+              aria-label="Sign out"
+              className="text-gray-400 hover:text-red-500 transition-colors"
               title="Sign out"
             >
               <LogOut size={13} />
@@ -126,11 +154,32 @@ export function Topbar({ title, actions }: { title: string; actions?: React.Reac
     <div className="bg-white border-b border-gray-100 flex items-center px-6 gap-4 flex-shrink-0" style={{ minHeight: 52 }}>
       <h1 className="text-sm font-semibold text-gray-900 flex-1">{title}</h1>
       <div className="flex items-center gap-2">
-        <button className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors">
-          <Bell size={16} />
-        </button>
+        <UnreadBell />
         {actions}
       </div>
     </div>
+  );
+}
+
+function UnreadBell() {
+  const { data: unread = 0 } = useQuery({
+    queryKey: ["conversations", "unread-count"],
+    queryFn: () => chatApi.conversations({ unread_only: true }).then((r) => r.data.length as number),
+    refetchInterval: 30_000,
+    enabled: !MOCK_API,
+  });
+  return (
+    <Link
+      href="/inbox?filter=unread"
+      aria-label={unread ? `${unread} unread conversations` : "No unread conversations"}
+      className="relative p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-50 transition-colors"
+    >
+      <Bell size={16} />
+      {unread > 0 && (
+        <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 bg-red-500 text-white text-[9px] rounded-full flex items-center justify-center">
+          {unread > 9 ? "9+" : unread}
+        </span>
+      )}
+    </Link>
   );
 }

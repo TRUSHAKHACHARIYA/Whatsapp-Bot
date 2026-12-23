@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { CreditCard, Check, AlertCircle, ExternalLink } from "lucide-react";
+import { CreditCard, Check, AlertCircle } from "lucide-react";
 import { apiClient } from "@/services/api";
 import { Button, Card, Spinner } from "@/components/ui";
-import { cn, formatCurrency } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { toast } from "sonner";
+import { useAuthStore } from "@/store/auth.store";
 import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
 const PLANS = [
@@ -85,21 +87,19 @@ export default function BillingPage() {
       toast.success("Subscription cancelled. Access continues until the end of your billing period.");
       refetch();
     },
-    onError: (err: any) => toast.error(err.response?.data?.detail || "Failed to cancel."),
+    onError: (err: unknown) => toast.error(getApiErrorMessage(err, "Failed to cancel.")),
   });
 
   const handleUpgrade = async (planId: string) => {
     setUpgrading(planId);
     try {
-      // Load Razorpay script
-      await loadRazorpay();
-
       const res = await apiClient.post("/subscriptions/create", {
         plan: planId,
         billing_cycle: billing,
       });
 
       const { razorpay_subscription_id, razorpay_key_id } = res.data;
+      await loadRazorpay();
 
       const rzp = new window.Razorpay({
         key: razorpay_key_id,
@@ -124,8 +124,8 @@ export default function BillingPage() {
       });
 
       rzp.open();
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to initiate payment.");
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, "Failed to initiate payment."));
     } finally {
       setUpgrading(null);
     }
@@ -137,12 +137,18 @@ export default function BillingPage() {
       const script = document.createElement("script");
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
       script.onload = () => resolve();
-      script.onerror = () => reject(new Error("Failed to load Razorpay"));
+      script.onerror = () => reject({ response: { data: { detail: "Could not load the Razorpay checkout. Check your connection or ad blocker." } } });
       document.body.appendChild(script);
     });
   }
 
-  const currentPlan = subscription?.plan;
+  const isOwner = useAuthStore((s) => s.user?.role === "owner");
+  const status: string | undefined = subscription?.status;
+  const ended = !!subscription && !subscription.is_usable;
+  const statusLabel = ended
+    ? status === "trialing" ? "Trial ended" : "Ended"
+    : status === "trialing" ? "Free Trial" : status?.replace("_", " ");
+  const dateLabel = ended ? "Ended" : status === "active" ? "Renews" : status === "trialing" ? "Trial ends" : "Access until";
 
   return (
     <AppLayout>
@@ -160,12 +166,13 @@ export default function BillingPage() {
               <div className="flex items-center gap-2">
                 <span className="text-sm font-semibold text-gray-900 capitalize">{subscription.plan_name} Plan</span>
                 <span className={cn(
-                  "text-xs px-2 py-0.5 rounded-full font-medium",
-                  subscription.status === "active" ? "bg-green-50 text-green-700" :
-                  subscription.status === "trialing" ? "bg-blue-50 text-blue-700" :
+                  "text-xs px-2 py-0.5 rounded-full font-medium capitalize",
+                  ended ? "bg-red-50 text-red-600" :
+                  status === "active" ? "bg-green-50 text-green-700" :
+                  status === "trialing" ? "bg-blue-50 text-blue-700" :
                   "bg-red-50 text-red-600"
                 )}>
-                  {subscription.status === "trialing" ? "Free Trial" : subscription.status}
+                  {statusLabel}
                 </span>
               </div>
               <div className="text-xs text-gray-500 mt-0.5">
@@ -173,12 +180,12 @@ export default function BillingPage() {
               </div>
               {subscription.current_period_end && (
                 <div className="text-xs text-gray-400 mt-0.5">
-                  {subscription.status === "cancelled" ? "Access until" : "Renews"} {new Date(subscription.current_period_end).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
+                  {dateLabel} {new Date(subscription.current_period_end).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
                 </div>
               )}
             </div>
             <div className="flex gap-2">
-              {subscription.status !== "cancelled" && subscription.status !== "trialing" && (
+              {isOwner && (status === "active" || status === "past_due") && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -196,14 +203,23 @@ export default function BillingPage() {
           </Card>
         ) : null}
 
+        {ended && (
+          <div role="alert" className="bg-red-50 text-red-700 text-sm rounded-xl px-4 py-3 mb-6">
+            Your plan has ended. The inbox still works, but campaigns cannot be sent until you choose a plan below.
+          </div>
+        )}
+
         {/* Billing toggle */}
         <div className="flex items-center justify-center gap-4 mb-8">
           <span className={cn("text-sm", billing === "monthly" ? "text-gray-900 font-medium" : "text-gray-400")}>Monthly</span>
           <button
+            role="switch"
+            aria-checked={billing === "annual"}
+            aria-label="Bill annually"
             onClick={() => setBilling(billing === "monthly" ? "annual" : "monthly")}
             className={cn("relative w-12 h-6 rounded-full transition-colors", billing === "annual" ? "bg-green-500" : "bg-gray-200")}
           >
-            <span className={cn("absolute top-1 w-4 h-4 bg-white rounded-full shadow transition-transform", billing === "annual" ? "translate-x-7" : "translate-x-1")} />
+            <span className={cn("absolute top-1 left-1 w-4 h-4 bg-white rounded-full shadow transition-transform", billing === "annual" && "translate-x-6")} />
           </button>
           <span className={cn("text-sm", billing === "annual" ? "text-gray-900 font-medium" : "text-gray-400")}>
             Annual <span className="text-green-600 text-xs font-medium">Save 25%</span>
@@ -213,7 +229,8 @@ export default function BillingPage() {
         {/* Plan cards */}
         <div className="grid grid-cols-3 gap-4 max-w-5xl mx-auto">
           {PLANS.map((plan) => {
-            const isCurrent = currentPlan === plan.id;
+            // During a trial, or after a plan ends, every plan can be bought, including the one shown above
+            const isCurrent = status === "active" && subscription.plan === plan.id && subscription.billing_cycle === billing;
             const price = billing === "monthly" ? plan.monthly : plan.annual;
             const period = billing === "monthly" ? "month" : "year";
 
@@ -267,11 +284,11 @@ export default function BillingPage() {
                 <Button
                   variant={isCurrent ? "secondary" : plan.popular ? "primary" : "secondary"}
                   loading={upgrading === plan.id}
-                  disabled={isCurrent}
+                  disabled={isCurrent || !isOwner || upgrading !== null}
                   onClick={() => !isCurrent && handleUpgrade(plan.id)}
                   className="w-full justify-center"
                 >
-                  {isCurrent ? "Current Plan" : "Upgrade"}
+                  {isCurrent ? "Current Plan" : status === "active" ? `Switch to ${plan.name}` : `Choose ${plan.name}`}
                 </Button>
               </div>
             );
@@ -281,6 +298,7 @@ export default function BillingPage() {
         {/* Footer note */}
         <div className="mt-8 flex items-center justify-center gap-2 text-xs text-gray-400">
           <AlertCircle size={12} />
+          {!isOwner && "Only the workspace owner can change the plan. "}
           All prices in INR. Billed via Razorpay. Cancel anytime.
         </div>
       </div>
