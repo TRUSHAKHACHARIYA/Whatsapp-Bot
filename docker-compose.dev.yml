@@ -88,7 +88,7 @@ services:
       - celery_worker
     volumes:
       - ./backend:/app
-    command: celery -A app.core.celery_app beat --loglevel=info
+    command: celery -A app.core.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
 
   frontend:
     build:
@@ -103,9 +103,9 @@ services:
     depends_on:
       - backend
     volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+      # Only what is edited. Changes to package.json need a rebuild (make dev).
+      - ./frontend/src:/app/src:ro
+      - ./frontend/tailwind.config.js:/app/tailwind.config.js:ro
 
   nginx:
     image: nginx:alpine
