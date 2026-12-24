@@ -67,4 +67,3 @@ coverage.xml
 
 # Alembic
 migrations/versions/__pycache__/
-config.bat
