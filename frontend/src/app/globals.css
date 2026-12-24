@@ -3,6 +3,19 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    --brand-50: 240 251 245;
+    --brand-100: 220 245 231;
+    --brand-200: 188 234 208;
+    --brand-300: 141 216 176;
+    --brand-400: 87 190 136;
+    --brand-500: 37 211 102;
+    --brand-600: 30 190 93;
+    --brand-700: 15 110 86;
+    --brand-800: 13 90 69;
+    --brand-900: 11 75 57;
+  }
+
   * {
     box-sizing: border-box;
   }

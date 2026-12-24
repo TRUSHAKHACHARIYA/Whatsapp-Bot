@@ -5,9 +5,13 @@ import {
   MessageCircle, UserPlus, TrendingUp, Megaphone,
   ArrowUpRight, ArrowDownRight, Bot, Users
 } from "lucide-react";
-import { analyticsApi } from "@/services/api";
+import Link from "next/link";
+import { analyticsApi, chatApi, MOCK_API } from "@/services/api";
+import { Avatar, Spinner } from "@/components/ui";
+import { formatTime } from "@/lib/utils";
+import { useTenant } from "@/hooks/useTenant";
 import { useAuthStore } from "@/store/auth.store";
-import AppLayout from "@/components/layout/AppLayout";
+import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
 interface StatCardProps {
   label: string;
@@ -40,6 +44,7 @@ function StatCard({ label, value, delta, trend, icon }: StatCardProps) {
 
 export default function DashboardPage() {
   const { user } = useAuthStore();
+  const { data: tenant } = useTenant();
 
   const { data: stats, isLoading } = useQuery({
     queryKey: ["analytics-dashboard"],
@@ -50,6 +55,7 @@ export default function DashboardPage() {
   if (isLoading) {
     return (
       <AppLayout>
+        <Topbar title="Dashboard" />
         <div className="p-6 grid grid-cols-4 gap-4">
           {[...Array(4)].map((_, i) => (
             <div key={i} className="bg-white rounded-xl border border-gray-100 p-5 animate-pulse h-28" />
@@ -61,14 +67,15 @@ export default function DashboardPage() {
 
   return (
     <AppLayout>
-    <div className="p-6 space-y-6">
+    <Topbar title="Dashboard" />
+    <div className="flex-1 overflow-y-auto p-6 space-y-6">
       {/* Greeting */}
       <div>
         <h1 className="text-lg font-semibold text-gray-900">
-          Good morning, {user?.name?.split(" ")[0]} 👋
+          {greeting()}, {user?.name?.split(" ")[0]} 👋
         </h1>
         <p className="text-sm text-gray-500 mt-0.5">
-          Here's what's happening with {user?.tenant_name} today.
+          Here is what happened at {tenant?.name || user?.tenant_name} in the last 30 days.
         </p>
       </div>
 
@@ -76,29 +83,30 @@ export default function DashboardPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           label="Total Messages"
-          value={stats?.messages?.total?.toLocaleString() || "—"}
-          delta="+18% this month"
-          trend="up"
+          value={stats?.messages?.total?.toLocaleString() ?? "—"}
+          {...change(stats?.messages?.total, stats?.previous?.messages)}
           icon={<MessageCircle size={16} />}
         />
         <StatCard
           label="New Leads"
-          value={stats?.leads?.new || "—"}
-          delta="+24% this month"
-          trend="up"
+          value={stats?.leads?.new ?? "—"}
+          {...change(stats?.leads?.new, stats?.previous?.leads)}
           icon={<UserPlus size={16} />}
         />
         <StatCard
           label="Conversion Rate"
           value={`${stats?.leads?.conversion_rate || 0}%`}
-          delta="+4% vs last month"
-          trend="up"
+          {...pointsChange(stats?.leads?.conversion_rate, stats?.previous?.conversion_rate)}
           icon={<TrendingUp size={16} />}
         />
         <StatCard
           label="Active Campaigns"
           value={stats?.campaigns?.active || 0}
-          delta="2 scheduled · 1 live"
+          delta={
+            stats?.campaigns?.scheduled !== undefined
+              ? `${stats.campaigns.scheduled} scheduled · ${stats.campaigns.running} live`
+              : undefined
+          }
           trend="neutral"
           icon={<Megaphone size={16} />}
         />
@@ -109,9 +117,9 @@ export default function DashboardPage() {
         <div className="lg:col-span-2 bg-white rounded-xl border border-gray-100 p-5">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-sm font-medium text-gray-900">Recent Conversations</h2>
-            <a href="/inbox" className="text-xs text-green-600 hover:underline">
+            <Link href="/inbox" className="text-xs text-green-600 hover:underline">
               View all →
-            </a>
+            </Link>
           </div>
           <ConversationList />
         </div>
@@ -148,7 +156,7 @@ export default function DashboardPage() {
                 <div
                   className="h-full bg-blue-400 rounded-full transition-all"
                   style={{
-                    width: `${100 - (stats?.conversations?.automation_rate || 0)}%`,
+                    width: `${stats?.conversations?.agent_handled ? 100 - stats.conversations.automation_rate : 0}%`,
                   }}
                 />
               </div>
@@ -167,39 +175,76 @@ export default function DashboardPage() {
   );
 }
 
-function ConversationList() {
-  const conversations = [
-    { initials: "PK", name: "Priya Kapoor", preview: "Can I get a custom color?", time: "10:06", unread: 1, color: "bg-blue-100 text-blue-700" },
-    { initials: "RV", name: "Ravi Verma", preview: "What's the price of Oslo sofa?", time: "9:48", unread: 0, color: "bg-green-100 text-green-700" },
-    { initials: "AS", name: "Anita Shah", preview: "Is there parking at the showroom?", time: "9:30", unread: 2, color: "bg-amber-100 text-amber-700" },
-    { initials: "MK", name: "Manish Kumar", preview: "I'd like to book an appointment", time: "9:11", unread: 0, color: "bg-pink-100 text-pink-700" },
-  ];
+interface RecentConversation {
+  id: string;
+  unread_count: number;
+  last_message_at: string | null;
+  last_message_preview: string | null;
+  contact: { name: string | null; phone: string };
+}
 
+function ConversationList() {
+  const { data: conversations = [], isLoading } = useQuery<RecentConversation[]>({
+    queryKey: ["conversations", "recent"],
+    queryFn: () => chatApi.conversations({ limit: 5 }).then((r) => r.data),
+    refetchInterval: 30_000,
+    enabled: !MOCK_API,
+  });
+
+  if (isLoading) return <div className="flex justify-center py-8"><Spinner /></div>;
+  if (conversations.length === 0) {
+    return <p className="text-sm text-gray-400 py-6 text-center">No conversations yet. They appear here when customers message you.</p>;
+  }
   return (
     <div className="space-y-1">
-      {conversations.map((c, i) => (
-        <a
-          key={i}
-          href="/inbox"
-          className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-gray-50 transition-colors"
-        >
-          <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-medium flex-shrink-0 ${c.color}`}>
-            {c.initials}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="text-sm font-medium text-gray-900">{c.name}</div>
-            <div className="text-xs text-gray-400 truncate">{c.preview}</div>
-          </div>
-          <div className="text-right flex-shrink-0">
-            <div className="text-xs text-gray-400">{c.time}</div>
-            {c.unread > 0 && (
-              <div className="w-4 h-4 bg-green-500 text-white text-[9px] rounded-full flex items-center justify-center ml-auto mt-0.5">
-                {c.unread}
-              </div>
-            )}
-          </div>
-        </a>
-      ))}
+      {conversations.map((c) => {
+        const name = c.contact.name || c.contact.phone;
+        return (
+          <Link
+            key={c.id}
+            href={`/inbox?conversation=${c.id}`}
+            className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-gray-50 transition-colors"
+          >
+            <Avatar name={name} />
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-medium text-gray-900">{name}</div>
+              <div className="text-xs text-gray-400 truncate">{c.last_message_preview}</div>
+            </div>
+            <div className="text-right flex-shrink-0">
+              <div className="text-xs text-gray-400">{c.last_message_at && formatTime(c.last_message_at)}</div>
+              {c.unread_count > 0 && (
+                <div className="min-w-4 h-4 px-1 bg-green-500 text-white text-[9px] rounded-full inline-flex items-center justify-center mt-0.5">
+                  {c.unread_count > 9 ? "9+" : c.unread_count}
+                </div>
+              )}
+            </div>
+          </Link>
+        );
+      })}
     </div>
   );
+}
+
+function greeting(): string {
+  const hour = new Date().getHours();
+  return hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+}
+
+/** Change against the 30 days before. Empty when there is nothing to compare with. */
+function change(current = 0, previous?: number): Pick<StatCardProps, "delta" | "trend"> {
+  if (!previous) return {};
+  const percent = Math.round(((current - previous) / previous) * 100);
+  return {
+    delta: `${percent > 0 ? "+" : ""}${percent}% vs previous 30 days`,
+    trend: percent > 0 ? "up" : percent < 0 ? "down" : "neutral",
+  };
+}
+
+function pointsChange(current = 0, previous?: number): Pick<StatCardProps, "delta" | "trend"> {
+  if (previous === undefined) return {};
+  const points = Math.round((current - previous) * 10) / 10;
+  return {
+    delta: `${points > 0 ? "+" : ""}${points} points vs previous 30 days`,
+    trend: points > 0 ? "up" : points < 0 ? "down" : "neutral",
+  };
 }

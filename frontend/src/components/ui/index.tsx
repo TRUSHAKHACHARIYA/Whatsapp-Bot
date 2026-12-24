@@ -1,7 +1,7 @@
 "use client";
 import { cn, getInitials, avatarColor } from "@/lib/utils";
 import { Loader2, X } from "lucide-react";
-import { ReactNode, useEffect } from "react";
+import { ReactNode, useEffect, useId } from "react";
 
 // ─── Button ──────────────────────────────────────────────────────────────────
 
@@ -78,15 +78,17 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
 }
 
 export function Input({ label, error, icon, className, ...props }: InputProps) {
+  const autoId = useId();
+  const id = props.id || autoId;
   return (
     <div className="w-full">
-      {label && <label className="block text-xs text-gray-500 mb-1">{label}</label>}
+      {label && <label htmlFor={id} className="block text-xs text-gray-500 mb-1">{label}</label>}
       <div className="relative">
         {icon && (
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">{icon}</span>
         )}
         <input
-          {...props}
+          {...props}          id={id}
           className={cn(
             "w-full text-sm border border-gray-200 rounded-lg px-3 py-2 bg-white text-gray-900 placeholder:text-gray-400",
             "focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400",
@@ -111,11 +113,13 @@ interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
 }
 
 export function Select({ label, error, options, className, ...props }: SelectProps) {
+  const autoId = useId();
+  const id = props.id || autoId;
   return (
     <div className="w-full">
-      {label && <label className="block text-xs text-gray-500 mb-1">{label}</label>}
+      {label && <label htmlFor={id} className="block text-xs text-gray-500 mb-1">{label}</label>}
       <select
-        {...props}
+        {...props}        id={id}
         className={cn(
           "w-full text-sm border border-gray-200 rounded-lg px-3 py-2 bg-white text-gray-900",
           "focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400",
@@ -140,11 +144,13 @@ interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement
 }
 
 export function Textarea({ label, error, className, ...props }: TextareaProps) {
+  const autoId = useId();
+  const id = props.id || autoId;
   return (
     <div className="w-full">
-      {label && <label className="block text-xs text-gray-500 mb-1">{label}</label>}
+      {label && <label htmlFor={id} className="block text-xs text-gray-500 mb-1">{label}</label>}
       <textarea
-        {...props}
+        {...props}        id={id}
         className={cn(
           "w-full text-sm border border-gray-200 rounded-lg px-3 py-2 bg-white text-gray-900 placeholder:text-gray-400 resize-none",
           "focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400",
@@ -169,6 +175,7 @@ export function Avatar({ name, size = "md", src }: AvatarProps) {
   const { bg, text } = avatarColor(name);
   const sizes = { sm: "w-7 h-7 text-xs", md: "w-9 h-9 text-sm", lg: "w-12 h-12 text-base" };
   if (src) {
+    // eslint-disable-next-line @next/next/no-img-element
     return <img src={src} alt={name} className={cn("rounded-full object-cover flex-shrink-0", sizes[size])} />;
   }
   return (
@@ -199,14 +206,14 @@ export function Modal({ open, onClose, title, children, width = "max-w-lg" }: Mo
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
-      <div className={cn("relative bg-white rounded-2xl shadow-xl w-full", width)}>
+      <div role="dialog" aria-modal="true" aria-label={title} className={cn("relative bg-white rounded-2xl shadow-xl w-full max-h-[90vh] flex flex-col", width)}>
         <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
           <h2 className="text-sm font-semibold text-gray-900">{title}</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 transition-colors">
+          <button onClick={onClose} aria-label="Close" className="text-gray-400 hover:text-gray-600 transition-colors">
             <X size={16} />
           </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="p-5 overflow-y-auto">{children}</div>
       </div>
     </div>
   );
@@ -246,4 +253,21 @@ export function Card({ children, className }: { children: ReactNode; className?:
 
 export function Spinner({ size = 16 }: { size?: number }) {
   return <Loader2 size={size} className="animate-spin text-gray-400" />;
+}
+
+// ─── Toggle ───────────────────────────────────────────────────────────────────
+
+export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onChange}
+      className={cn("relative w-9 h-5 rounded-full transition-colors flex-shrink-0", checked ? "bg-green-500" : "bg-gray-200")}
+    >
+      <span className={cn("absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform", checked && "translate-x-4")} />
+    </button>
+  );
 }

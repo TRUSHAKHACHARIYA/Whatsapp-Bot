@@ -1,7 +1,7 @@
 """
 Celery application and all background tasks.
-Workers handle: campaign broadcasts, scheduled messages, webhook processing,
-analytics aggregation, and subscription renewal reminders.
+Workers handle campaign broadcasts, scheduled campaigns, archiving received media,
+and subscription reminders.
 """
 
 from celery import Celery
@@ -29,10 +29,11 @@ celery_app.conf.update(
     task_track_started=True,
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    # Redis hands an unfinished task to another worker after this long. It must be
+    # longer than the biggest broadcast, or that broadcast would run twice.
+    broker_transport_options={"visibility_timeout": 12 * 3600},
     task_routes={
         "app.core.tasks.send_campaign_broadcast": {"queue": "campaigns"},
-        "app.core.tasks.send_single_whatsapp_message": {"queue": "messages"},
-        "app.core.tasks.aggregate_daily_analytics": {"queue": "analytics"},
     },
 )
 
@@ -44,12 +45,7 @@ celery_app.conf.beat_schedule = {
         "task": "app.core.tasks.check_scheduled_campaigns",
         "schedule": 60.0,  # every 60 seconds
     },
-    # Aggregate daily analytics at midnight IST
-    "aggregate-daily-analytics": {
-        "task": "app.core.tasks.aggregate_daily_analytics",
-        "schedule": crontab(hour=0, minute=0),
-    },
-    # Send subscription expiry reminders at 10am
+    # Remind owners and expire ended subscriptions at 10am
     "subscription-expiry-reminders": {
         "task": "app.core.tasks.send_subscription_reminders",
         "schedule": crontab(hour=10, minute=0),

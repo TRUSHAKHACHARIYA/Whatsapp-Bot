@@ -1,13 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Settings, Building2, Users, Smartphone, Palette, Key, Trash2, Plus, Eye, EyeOff } from "lucide-react";
+import { Building2, Users, Smartphone, Palette, Key, Trash2, Plus, Eye, EyeOff } from "lucide-react";
 import { apiClient } from "@/services/api";
-import { Button, Card, Avatar, Modal, Spinner } from "@/components/ui";
+import { Button, Card, Avatar, Input, Modal, Spinner } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { getApiErrorMessage } from "@/lib/api-error";
 import { toast } from "sonner";
-import { useAuthStore } from "@/store/auth.store";
+import { isAdminOrOwner, useAuthStore } from "@/store/auth.store";
+import { applyTheme, DEFAULT_COLOR } from "@/lib/theme";
+import { useTenant } from "@/hooks/useTenant";
+import { BrandLogo } from "@/components/ui/BrandLogo";
 import AppLayout, { Topbar } from "@/components/layout/AppLayout";
 
 const SECTIONS = [
@@ -19,7 +23,12 @@ const SECTIONS = [
 ];
 
 export default function SettingsPage() {
-  const [section, setSection] = useState("profile");
+  const user = useAuthStore((s) => s.user);
+  const canManage = !!user && isAdminOrOwner(user.role);
+  // Agents can only change their own password
+  const sections = SECTIONS.filter((s) => canManage || s.id === "security");
+  const [chosen, setSection] = useState("profile");
+  const section = canManage ? chosen : "security";
 
   return (
     <AppLayout>
@@ -27,7 +36,7 @@ export default function SettingsPage() {
       <div className="flex-1 overflow-hidden flex">
         {/* Sidebar */}
         <div className="w-52 bg-white border-r border-gray-100 p-3 flex-shrink-0">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <button
               key={s.id}
               onClick={() => setSection(s.id)}
@@ -61,14 +70,11 @@ function CompanyProfileSection() {
   const qc = useQueryClient();
   const [saving, setSaving] = useState(false);
 
-  const { data: tenant, isLoading } = useQuery({
-    queryKey: ["tenant-profile"],
-    queryFn: () => apiClient.get("/tenants/me").then((r) => r.data),
-  });
+  const { data: tenant, isLoading } = useTenant();
 
   const [form, setForm] = useState({ name: "", custom_domain: "", email_from_name: "", email_from_address: "" });
 
-  useState(() => {
+  useEffect(() => {
     if (tenant) {
       setForm({
         name: tenant.name || "",
@@ -77,7 +83,7 @@ function CompanyProfileSection() {
         email_from_address: tenant.email_from_address || "",
       });
     }
-  });
+  }, [tenant]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -85,8 +91,8 @@ function CompanyProfileSection() {
       await apiClient.patch("/tenants/me", form);
       qc.invalidateQueries({ queryKey: ["tenant-profile"] });
       toast.success("Profile updated.");
-    } catch (err: any) {
-      toast.error(err.response?.data?.detail || "Failed to update profile.");
+    } catch (err: unknown) {
+      toast.error(getApiErrorMessage(err, "Failed to update profile."));
     } finally { setSaving(false); }
   };
 
@@ -101,35 +107,38 @@ function CompanyProfileSection() {
 
       <Card className="p-5 space-y-4">
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Company Name</label>
-          <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
+          <label htmlFor="company-name" className="block text-xs text-gray-500 mb-1">Company Name</label>
+          <input id="company-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })}
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
         </div>
 
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Workspace Slug</label>
-          <input value={tenant?.slug || ""} disabled
+          <label htmlFor="workspace-slug" className="block text-xs text-gray-500 mb-1">Workspace Slug</label>
+          <input id="workspace-slug" value={tenant?.slug || ""} disabled
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg bg-gray-50 text-gray-400 cursor-not-allowed" />
           <p className="text-xs text-gray-400 mt-1">Used for login. Cannot be changed.</p>
         </div>
 
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Custom Domain (optional)</label>
-          <input value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })}
+          <label htmlFor="custom-domain-optional" className="block text-xs text-gray-500 mb-1">Custom Domain (optional)</label>
+          <input id="custom-domain-optional" value={form.custom_domain} onChange={(e) => setForm({ ...form, custom_domain: e.target.value })}
             placeholder="app.yourcompany.com"
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
+          <p className="text-xs text-gray-400 mt-1">
+            Point this domain at the server with a CNAME record. Its sign-in page then shows your name, logo and colour.
+          </p>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Email From Name</label>
-            <input value={form.email_from_name} onChange={(e) => setForm({ ...form, email_from_name: e.target.value })}
+            <label htmlFor="email-from-name" className="block text-xs text-gray-500 mb-1">Email From Name</label>
+            <input id="email-from-name" value={form.email_from_name} onChange={(e) => setForm({ ...form, email_from_name: e.target.value })}
               placeholder="Acme Furniture"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
           </div>
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Email From Address</label>
-            <input value={form.email_from_address} onChange={(e) => setForm({ ...form, email_from_address: e.target.value })}
+            <label htmlFor="email-reply-to-address" className="block text-xs text-gray-500 mb-1">Email Reply-To Address</label>
+            <input id="email-reply-to-address" value={form.email_from_address} onChange={(e) => setForm({ ...form, email_from_address: e.target.value })}
               placeholder="hello@yourcompany.com"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
           </div>
@@ -147,6 +156,7 @@ function CompanyProfileSection() {
 
 function TeamSection() {
   const qc = useQueryClient();
+  const { user } = useAuthStore();
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invite, setInvite] = useState({ name: "", email: "", role: "agent", password: "" });
   const [inviting, setInviting] = useState(false);
@@ -159,10 +169,19 @@ function TeamSection() {
   const removeMutation = useMutation({
     mutationFn: (id: string) => apiClient.delete(`/tenants/team/${id}`),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["team"] }); toast.success("Member removed."); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to remove member.")),
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: ({ id, ...changes }: { id: string; role?: string; is_active?: boolean }) =>
+      apiClient.patch(`/tenants/team/${id}`, changes),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["team"] }); toast.success("Member updated."); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to update member.")),
   });
 
   const handleInvite = async () => {
     if (!invite.name || !invite.email || !invite.password) { toast.error("All fields required."); return; }
+    if (invite.password.length < 8) { toast.error("Password must be at least 8 characters."); return; }
     setInviting(true);
     try {
       await apiClient.post("/tenants/team", invite);
@@ -170,7 +189,7 @@ function TeamSection() {
       setInviteOpen(false);
       setInvite({ name: "", email: "", role: "agent", password: "" });
       qc.invalidateQueries({ queryKey: ["team"] });
-    } catch (err: any) { toast.error(err.response?.data?.detail || "Failed to invite."); }
+    } catch (err: unknown) { toast.error(getApiErrorMessage(err, "Failed to invite.")); }
     finally { setInviting(false); }
   };
 
@@ -203,9 +222,21 @@ function TeamSection() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-gray-900">{member.name}</span>
-                    <span className={cn("text-[10px] px-2 py-0.5 rounded-full font-medium", ROLE_COLORS[member.role])}>
-                      {member.role}
-                    </span>
+                    {member.role === "owner" || member.id === user?.id ? (
+                      <span className={cn("text-[10px] px-2 py-0.5 rounded-full font-medium", ROLE_COLORS[member.role])}>
+                        {member.role}
+                      </span>
+                    ) : (
+                      <select
+                        aria-label={`Role of ${member.name}`}
+                        value={member.role}
+                        onChange={(e) => updateMutation.mutate({ id: member.id, role: e.target.value })}
+                        className={cn("text-[10px] px-2 py-0.5 rounded-full font-medium border-none outline-none cursor-pointer", ROLE_COLORS[member.role])}
+                      >
+                        <option value="agent">agent</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    )}
                     {!member.is_active && (
                       <span className="text-[10px] bg-red-50 text-red-500 px-2 py-0.5 rounded-full">Inactive</span>
                     )}
@@ -214,8 +245,13 @@ function TeamSection() {
                 </div>
                 <div className="flex items-center gap-2">
                   <div className={cn("w-1.5 h-1.5 rounded-full", member.is_online ? "bg-green-400" : "bg-gray-300")} />
-                  {member.role !== "owner" && (
+                  {!member.is_active && (
+                    <Button size="sm" onClick={() => updateMutation.mutate({ id: member.id, is_active: true })}>Restore</Button>
+                  )}
+                  {/* Only owners may remove people */}
+                  {user?.role === "owner" && member.role !== "owner" && member.is_active && (
                     <button
+                      aria-label={`Remove ${member.name}`}
                       onClick={() => {
                         if (window.confirm(`Remove ${member.name} from the team?`)) {
                           removeMutation.mutate(member.id);
@@ -236,29 +272,29 @@ function TeamSection() {
       <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Add Team Member">
         <div className="space-y-3">
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Name</label>
-            <input value={invite.name} onChange={(e) => setInvite({ ...invite, name: e.target.value })}
+            <label htmlFor="name" className="block text-xs text-gray-500 mb-1">Name</label>
+            <input id="name" value={invite.name} onChange={(e) => setInvite({ ...invite, name: e.target.value })}
               placeholder="Priya Sharma"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
           </div>
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Email</label>
-            <input value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} type="email"
+            <label htmlFor="email" className="block text-xs text-gray-500 mb-1">Email</label>
+            <input id="email" value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} type="email"
               placeholder="priya@company.com"
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
           </div>
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Role</label>
-            <select value={invite.role} onChange={(e) => setInvite({ ...invite, role: e.target.value })}
+            <label htmlFor="role" className="block text-xs text-gray-500 mb-1">Role</label>
+            <select id="role" value={invite.role} onChange={(e) => setInvite({ ...invite, role: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none">
               <option value="agent">Agent</option>
               <option value="admin">Admin</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs text-gray-500 mb-1">Temporary Password</label>
-            <input value={invite.password} onChange={(e) => setInvite({ ...invite, password: e.target.value })} type="password"
-              placeholder="They can change this later"
+            <label htmlFor="temporary-password" className="block text-xs text-gray-500 mb-1">Temporary Password</label>
+            <input id="temporary-password" value={invite.password} onChange={(e) => setInvite({ ...invite, password: e.target.value })} type="password"
+              placeholder="Min 8 characters. They can change it later."
               className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
           </div>
           <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
@@ -296,9 +332,15 @@ function WhatsAppSection() {
       setAddOpen(false);
       setForm({ phone_number: "", phone_number_id: "", waba_id: "", access_token: "", display_name: "" });
       qc.invalidateQueries({ queryKey: ["whatsapp-accounts"] });
-    } catch (err: any) { toast.error(err.response?.data?.detail || "Failed to connect account."); }
+    } catch (err: unknown) { toast.error(getApiErrorMessage(err, "Failed to connect account.")); }
     finally { setSaving(false); }
   };
+
+  const disconnectMutation = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`/whatsapp/accounts/${id}`),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["whatsapp-accounts"] }); toast.success("Number disconnected."); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to disconnect.")),
+  });
 
   return (
     <div className="max-w-xl space-y-4">
@@ -332,8 +374,19 @@ function WhatsAppSection() {
                 <div className="text-sm font-medium text-gray-900">{acc.display_name || acc.phone_number}</div>
                 <div className="text-xs text-gray-400">{acc.phone_number}</div>
               </div>
-              <div className="ml-auto">
+              <div className="ml-auto flex items-center gap-2">
                 <span className="text-xs bg-green-50 text-green-700 px-2 py-0.5 rounded-full font-medium">Active</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    if (window.confirm(`Disconnect ${acc.phone_number}? The bot stops answering on it. Past conversations are kept.`)) {
+                      disconnectMutation.mutate(acc.id);
+                    }
+                  }}
+                >
+                  Disconnect
+                </Button>
               </div>
             </Card>
           ))}
@@ -392,15 +445,29 @@ function WhatsAppSection() {
 // ─── Branding ─────────────────────────────────────────────────────────────────
 
 function BrandingSection() {
-  const [color, setColor] = useState("#25D366");
+  const qc = useQueryClient();
+  const { data: tenant } = useTenant();
+  const [color, setColor] = useState(DEFAULT_COLOR);
+  const [logoUrl, setLogoUrl] = useState("");
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!tenant) return;
+    setColor(tenant.primary_color || DEFAULT_COLOR);
+    setLogoUrl(tenant.logo_url || "");
+  }, [tenant]);
+
+  // Preview the colour while choosing; go back to the saved one on leaving
+  useEffect(() => { applyTheme(color); }, [color]);
+  useEffect(() => () => applyTheme(tenant?.primary_color), [tenant]);
 
   const handleSave = async () => {
     setSaving(true);
     try {
-      await apiClient.patch("/tenants/me", { primary_color: color });
+      await apiClient.patch("/tenants/me", { primary_color: color, logo_url: logoUrl });
+      await qc.invalidateQueries({ queryKey: ["tenant-profile"] });
       toast.success("Branding updated.");
-    } catch { toast.error("Failed to update branding."); }
+    } catch (err) { toast.error(getApiErrorMessage(err, "Failed to update branding.")); }
     finally { setSaving(false); }
   };
 
@@ -411,13 +478,18 @@ function BrandingSection() {
         <p className="text-xs text-gray-500 mt-0.5">Customize the look of your workspace.</p>
       </div>
       <Card className="p-5 space-y-4">
+        <div className="flex items-end gap-3">
+          <BrandLogo src={/^https:\/\/./.test(logoUrl) ? logoUrl : null} name={tenant?.name} size={38} />
+          <Input label="Logo URL" value={logoUrl} onChange={(e) => setLogoUrl(e.target.value)} placeholder="https://yourcompany.com/logo.png" />
+        </div>
         <div>
           <label className="block text-xs text-gray-500 mb-2">Primary Color</label>
           <div className="flex items-center gap-3">
-            <input type="color" value={color} onChange={(e) => setColor(e.target.value)}
+            <input type="color" aria-label="Pick a colour" value={/^#[0-9a-f]{6}$/i.test(color) ? color : DEFAULT_COLOR} onChange={(e) => setColor(e.target.value)}
               className="w-10 h-10 rounded-lg border border-gray-200 cursor-pointer" />
             <input value={color} onChange={(e) => setColor(e.target.value)}
-              className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 font-mono" />
+              aria-label="Colour code" className="w-32 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 font-mono" />
+            <Button size="sm" variant="ghost" onClick={() => setColor(DEFAULT_COLOR)}>Reset</Button>
           </div>
         </div>
         <div className="flex justify-end pt-2 border-t border-gray-100">
@@ -446,7 +518,7 @@ function SecuritySection() {
       });
       toast.success("Password changed successfully.");
       setForm({ current_password: "", new_password: "", confirm_password: "" });
-    } catch (err: any) { toast.error(err.response?.data?.detail || "Failed to change password."); }
+    } catch (err: unknown) { toast.error(getApiErrorMessage(err, "Failed to change password.")); }
     finally { setSaving(false); }
   };
 
@@ -458,18 +530,18 @@ function SecuritySection() {
       </div>
       <Card className="p-5 space-y-4">
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Current Password</label>
-          <input type="password" value={form.current_password} onChange={(e) => setForm({ ...form, current_password: e.target.value })}
+          <label htmlFor="current-password" className="block text-xs text-gray-500 mb-1">Current Password</label>
+          <input id="current-password" type="password" value={form.current_password} onChange={(e) => setForm({ ...form, current_password: e.target.value })}
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
         </div>
         <div>
-          <label className="block text-xs text-gray-500 mb-1">New Password</label>
-          <input type="password" value={form.new_password} onChange={(e) => setForm({ ...form, new_password: e.target.value })}
+          <label htmlFor="new-password" className="block text-xs text-gray-500 mb-1">New Password</label>
+          <input id="new-password" type="password" value={form.new_password} onChange={(e) => setForm({ ...form, new_password: e.target.value })}
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
         </div>
         <div>
-          <label className="block text-xs text-gray-500 mb-1">Confirm New Password</label>
-          <input type="password" value={form.confirm_password} onChange={(e) => setForm({ ...form, confirm_password: e.target.value })}
+          <label htmlFor="confirm-new-password" className="block text-xs text-gray-500 mb-1">Confirm New Password</label>
+          <input id="confirm-new-password" type="password" value={form.confirm_password} onChange={(e) => setForm({ ...form, confirm_password: e.target.value })}
             className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500/20 focus:border-green-400" />
         </div>
         <div className="flex justify-end pt-2 border-t border-gray-100">

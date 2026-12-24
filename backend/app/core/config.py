@@ -1,5 +1,6 @@
-from pydantic_settings import BaseSettings
-from typing import Optional
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+INSECURE_SECRET_KEYS = {"", "change-me-in-production", "CHANGE_THIS_TO_A_LONG_RANDOM_SECRET_KEY"}
 
 
 class Settings(BaseSettings):
@@ -11,6 +12,11 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 hours
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    PASSWORD_RESET_EXPIRE_MINUTES: int = 60
+    # Public URL of the web app, used for links in emails
+    FRONTEND_URL: str = "http://localhost:3000"
+    # Day boundaries for charts
+    REPORTING_TIMEZONE: str = "Asia/Kolkata"
 
     # Database
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/wapisend"
@@ -32,13 +38,21 @@ class Settings(BaseSettings):
     # Razorpay
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
+    # Set on the webhook in the Razorpay dashboard; it is not the API key secret
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    # Plan ids created in the Razorpay dashboard
+    RAZORPAY_PLAN_STARTER_MONTHLY: str = ""
+    RAZORPAY_PLAN_STARTER_ANNUAL: str = ""
+    RAZORPAY_PLAN_GROWTH_MONTHLY: str = ""
+    RAZORPAY_PLAN_GROWTH_ANNUAL: str = ""
+    RAZORPAY_PLAN_ENTERPRISE_MONTHLY: str = ""
+    RAZORPAY_PLAN_ENTERPRISE_ANNUAL: str = ""
 
     # Cloudflare R2
     R2_ACCOUNT_ID: str = ""
     R2_ACCESS_KEY: str = ""
     R2_SECRET_KEY: str = ""
     R2_BUCKET_NAME: str = "wapisend-media"
-    R2_PUBLIC_URL: str = ""
 
     # Email (SMTP)
     SMTP_HOST: str = "smtp.gmail.com"
@@ -50,9 +64,7 @@ class Settings(BaseSettings):
     # CORS
     ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "https://app.wapisend.com"]
 
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
+    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True, extra="ignore")
 
 
 settings = Settings()

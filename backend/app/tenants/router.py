@@ -1,13 +1,14 @@
+import re
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, EmailStr
-from sqlalchemy import select
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db
-from app.database.models import Tenant, User, UserRole
+from app.database.models import Subscription, Tenant, User, UserRole
 from app.auth.dependencies import get_current_user, require_admin_or_owner, require_owner
 from app.auth.service import hash_password
 
@@ -22,14 +23,42 @@ class TenantProfileUpdate(BaseModel):
     logo_url: Optional[str] = None
     custom_domain: Optional[str] = None
     email_from_name: Optional[str] = None
-    email_from_address: Optional[str] = None
+    email_from_address: Optional[EmailStr] = None
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def blank_is_none(cls, value):
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @field_validator("primary_color")
+    @classmethod
+    def valid_color(cls, value):
+        if value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError("Colour must look like #25D366")
+        return value
+
+    @field_validator("logo_url")
+    @classmethod
+    def valid_logo(cls, value):
+        if value and not value.startswith("https://"):
+            raise ValueError("Logo URL must start with https://")
+        return value
+
+    @field_validator("custom_domain")
+    @classmethod
+    def valid_domain(cls, value):
+        if value:
+            value = value.lower()
+            if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", value):
+                raise ValueError("Enter a bare domain such as app.yourcompany.com")
+        return value
 
 
 class InviteTeamMember(BaseModel):
     name: str
     email: EmailStr
     role: UserRole
-    password: str  # In production: send invite email instead
+    password: str = Field(min_length=8, max_length=72)  # temporary; the member changes it later
 
 
 class UpdateTeamMember(BaseModel):
@@ -40,7 +69,47 @@ class UpdateTeamMember(BaseModel):
 
 class ChangePasswordPayload(BaseModel):
     current_password: str
-    new_password: str
+    new_password: str = Field(min_length=8, max_length=72)
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    avatar_url: Optional[str] = None
+
+
+async def ensure_agent_capacity(db: AsyncSession, tenant_id: UUID) -> None:
+    sub = await db.scalar(select(Subscription).where(Subscription.tenant_id == tenant_id))
+    active = await db.scalar(
+        select(func.count(User.id)).where(User.tenant_id == tenant_id, User.is_active == True)
+    )
+    if sub and active >= sub.max_agents:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent limit reached ({sub.max_agents}). Please upgrade your plan.",
+        )
+
+
+# ─── White-label branding (public) ───────────────────────────────────────────
+
+@router.get("/branding")
+async def public_branding(
+    domain: Optional[str] = None,
+    slug: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """What a login page may show before anyone signs in, found by custom domain or slug."""
+    if not domain and not slug:
+        raise HTTPException(status_code=400, detail="Pass a domain or a slug.")
+    match = Tenant.custom_domain == domain.lower() if domain else Tenant.slug == slug
+    tenant = await db.scalar(select(Tenant).where(match, Tenant.is_active == True))
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return {
+        "name": tenant.name,
+        "slug": tenant.slug,
+        "logo_url": tenant.logo_url,
+        "primary_color": tenant.primary_color,
+    }
 
 
 # ─── Tenant profile ──────────────────────────────────────────────────────────
@@ -78,6 +147,8 @@ async def update_tenant_profile(
         raise HTTPException(status_code=404, detail="Tenant not found.")
 
     for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "name" and not value:
+            raise HTTPException(status_code=422, detail="Company name cannot be empty.")
         if field == "custom_domain" and value:
             # Check uniqueness
             result = await db.execute(
@@ -125,27 +196,10 @@ async def invite_team_member(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_or_owner),
 ):
-    # Only owner can create admins
     if payload.role == UserRole.OWNER and current_user.role != UserRole.OWNER:
         raise HTTPException(status_code=403, detail="Only owner can assign owner role.")
 
-    # Check subscription limits
-    from app.database.models import Subscription
-    result = await db.execute(
-        select(Subscription).where(Subscription.tenant_id == current_user.tenant_id)
-    )
-    sub = result.scalar_one_or_none()
-
-    result = await db.execute(
-        select(User).where(User.tenant_id == current_user.tenant_id, User.is_active == True)
-    )
-    current_count = len(result.scalars().all())
-
-    if sub and current_count >= sub.max_agents:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Agent limit reached ({sub.max_agents}). Please upgrade your plan.",
-        )
+    await ensure_agent_capacity(db, current_user.tenant_id)
 
     # Check duplicate email
     result = await db.execute(
@@ -180,7 +234,11 @@ async def update_team_member(
         raise HTTPException(status_code=404, detail="Team member not found.")
     if member.id == current_user.id:
         raise HTTPException(status_code=400, detail="Cannot modify your own account here.")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    if current_user.role != UserRole.OWNER and UserRole.OWNER in (member.role, payload.role):
+        raise HTTPException(status_code=403, detail="Only an owner can change owner accounts.")
+    if payload.is_active and not member.is_active:
+        await ensure_agent_capacity(db, current_user.tenant_id)
+    for field, value in payload.model_dump(exclude_none=True).items():
         setattr(member, field, value)
     await db.commit()
     return {"id": str(member.id)}
@@ -216,14 +274,14 @@ async def my_profile(current_user: User = Depends(get_current_user)):
 
 @router.patch("/profile/me")
 async def update_my_profile(
-    payload: dict,
+    payload: ProfileUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    allowed = {"name", "avatar_url"}
-    for field in allowed:
-        if field in payload:
-            setattr(current_user, field, payload[field])
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        if field == "name" and value is None:
+            continue
+        setattr(current_user, field, value)
     await db.commit()
     return {"message": "Profile updated."}
 

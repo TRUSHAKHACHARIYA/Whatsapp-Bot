@@ -27,10 +27,10 @@ logs:
 	docker compose logs -f
 
 migrate:
-	docker compose exec backend alembic upgrade head
+	docker compose exec backend python scripts/migrate.py
 
 seed:
-	docker compose exec backend python scripts/seed.py
+	docker compose exec backend python -m scripts.seed
 
 clean:
 	docker compose down -v

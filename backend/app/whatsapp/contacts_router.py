@@ -6,14 +6,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from pydantic import BaseModel
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.session import get_db
-from app.database.models import Contact, User
+from app.database.models import Contact, FormResponse, User
+from app.core.utils import normalize_phone, phone_variants
 from app.auth.dependencies import get_current_user, require_admin_or_owner
 
 router = APIRouter(prefix="/contacts", tags=["contacts"])
+
+MAX_CSV_BYTES = 5 * 2**20
 
 
 class ContactCreate(BaseModel):
@@ -66,11 +69,10 @@ async def list_contacts(
     result = await db.execute(query.offset(skip).limit(limit))
     contacts = result.scalars().all()
 
-    # Total count
-    count_result = await db.execute(
-        select(func.count(Contact.id)).where(Contact.tenant_id == current_user.tenant_id)
-    )
-    total = count_result.scalar() or 0
+    # Total for the same filters, so paging works on a filtered list too
+    total = await db.scalar(
+        select(func.count()).select_from(query.order_by(None).subquery())
+    ) or 0
 
     return {
         "total": total,
@@ -160,12 +162,15 @@ async def create_contact(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_or_owner),
 ):
+    payload.phone = normalize_phone(payload.phone)
+    if not payload.phone:
+        raise HTTPException(status_code=422, detail="Enter a valid phone number with country code.")
     # Check for duplicate phone
     result = await db.execute(
         select(Contact).where(
             Contact.tenant_id == current_user.tenant_id,
-            Contact.phone == payload.phone,
-        )
+            Contact.phone.in_(phone_variants(payload.phone)),
+        ).limit(1)
     )
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Contact with this phone already exists.")
@@ -204,6 +209,10 @@ async def delete_contact(
     contact = await db.get(Contact, contact_id)
     if not contact or contact.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Contact not found.")
+    # Conversations and leads go with the contact; form responses stay, unlinked.
+    await db.execute(
+        update(FormResponse).where(FormResponse.contact_id == contact_id).values(contact_id=None)
+    )
     await db.delete(contact)
     await db.commit()
 
@@ -258,30 +267,41 @@ async def import_contacts_csv(
     if not file.filename or not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV.")
 
-    content = await file.read()
-    text = content.decode("utf-8-sig")  # Handle BOM
+    content = await file.read(MAX_CSV_BYTES + 1)
+    if len(content) > MAX_CSV_BYTES:
+        raise HTTPException(status_code=413, detail="CSV is too large (limit 5 MB).")
+    try:
+        text = content.decode("utf-8-sig")  # Handle BOM
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="Save the CSV as UTF-8 and try again.")
 
     reader = csv.DictReader(io.StringIO(text))
-    required_col = "phone"
-    if reader.fieldnames and required_col not in [f.strip().lower() for f in reader.fieldnames]:
+    # Match headers loosely: "Phone " and "phone" are the same column.
+    reader.fieldnames = [(f or "").strip().lower() for f in reader.fieldnames or []]
+    if "phone" not in reader.fieldnames:
         raise HTTPException(status_code=400, detail="CSV must have a 'phone' column.")
 
     created = 0
     skipped = 0
     errors = []
+    seen: set[str] = set()
 
     for i, row in enumerate(reader, start=2):
-        phone = row.get("phone", "").strip()
+        phone = normalize_phone(row.get("phone"))
         if not phone:
-            errors.append(f"Row {i}: Missing phone number")
+            errors.append(f"Row {i}: Missing or invalid phone number")
             continue
+        if phone in seen:
+            skipped += 1
+            continue
+        seen.add(phone)
 
         # Check existing
         result = await db.execute(
             select(Contact).where(
                 Contact.tenant_id == current_user.tenant_id,
-                Contact.phone == phone,
-            )
+                Contact.phone.in_(phone_variants(phone)),
+            ).limit(1)
         )
         if result.scalar_one_or_none():
             skipped += 1
@@ -293,9 +313,9 @@ async def import_contacts_csv(
         contact = Contact(
             tenant_id=current_user.tenant_id,
             phone=phone,
-            name=row.get("name", "").strip() or None,
-            email=row.get("email", "").strip() or None,
-            city=row.get("city", "").strip() or None,
+            name=(row.get("name") or "").strip()[:255] or None,
+            email=(row.get("email") or "").strip()[:255] or None,
+            city=(row.get("city") or "").strip()[:100] or None,
             tags=tags,
             source="csv_import",
         )

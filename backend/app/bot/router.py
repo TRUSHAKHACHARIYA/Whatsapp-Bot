@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db
 from app.database.models import BotFlow, User, Tenant
 from app.auth.dependencies import get_current_user, require_admin_or_owner
+from app.bot.engine import flow_problems, run_step
 from app.bot.templates import BOT_FLOW_TEMPLATES, render_template
 
 router = APIRouter(prefix="/bot", tags=["bot"])
@@ -30,7 +31,7 @@ class BotFlowUpdate(BaseModel):
 
 class FlowNode(BaseModel):
     id: str
-    type: str  # welcome | menu | text | collect_info | agent_handoff | fallback | faq
+    type: str  # welcome | menu | text | collect_info | form | agent_handoff | fallback | faq
     data: dict
     position: Optional[dict] = None
 
@@ -186,9 +187,9 @@ async def activate_flow(
     if not flow or flow.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Flow not found.")
 
-    nodes = (flow.flow_data or {}).get("nodes", [])
-    if not nodes:
-        raise HTTPException(status_code=400, detail="Cannot activate an empty flow.")
+    problems = flow_problems((flow.flow_data or {}).get("nodes", []))
+    if problems:
+        raise HTTPException(status_code=400, detail=" ".join(problems))
 
     # Deactivate all other flows
     result = await db.execute(
@@ -234,38 +235,34 @@ async def delete_flow(
     await db.commit()
 
 
-@router.get("/flows/{flow_id}/test")
+class TestMessage(BaseModel):
+    message: str
+    state: dict = {}  # what the previous test reply returned, to continue the chat
+
+
+@router.post("/flows/{flow_id}/test")
 async def test_flow(
     flow_id: UUID,
-    message: str,
+    payload: TestMessage,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Dry-run the bot engine against a test message and return what it would send."""
+    """Dry-run the live bot logic. Nothing is sent, and no lead or response is saved."""
     flow = await db.get(BotFlow, flow_id)
     if not flow or flow.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Flow not found.")
 
-    nodes = (flow.flow_data or {}).get("nodes", [])
-    from app.bot.engine import find_node_by_type, format_menu_text, find_node_by_id
-
-    responses = []
-    message_lower = message.strip().lower()
-
-    # Check FAQ match first
-    from app.bot.engine import match_faq
-    faq_answer = await match_faq(message_lower, current_user.tenant_id, db)
-    if faq_answer:
-        responses.append({"type": "faq_match", "content": faq_answer})
-        return {"matched": "faq", "responses": responses}
-
-    if message_lower in ["hi", "hello", "menu", "start"]:
-        welcome = find_node_by_type(nodes, "welcome")
-        menu = find_node_by_type(nodes, "menu")
-        if welcome:
-            responses.append({"type": "text", "content": welcome.get("data", {}).get("text")})
-        if menu:
-            responses.append({"type": "menu", "content": format_menu_text(menu)})
-        return {"matched": "welcome", "responses": responses}
-
-    return {"matched": "fallback", "responses": [{"type": "text", "content": "Sorry, I didn't understand that. Reply menu to see options."}]}
+    step = await run_step(
+        db,
+        current_user.tenant_id,
+        (flow.flow_data or {}).get("nodes", []),
+        payload.message,
+        payload.state,
+        contact_phone="+10000000000",
+    )
+    return {
+        "matched": step.matched,
+        "responses": [{"type": "menu" if r.menu else "text", "content": r.text} for r in step.replies],
+        "state": step.state,
+        "handoff": step.handoff,
+    }

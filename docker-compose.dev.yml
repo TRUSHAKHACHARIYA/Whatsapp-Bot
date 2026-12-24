@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -51,7 +49,7 @@ services:
         condition: service_started
     volumes:
       - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: sh -c "python scripts/migrate.py && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   celery_worker:
     build:
@@ -71,7 +69,7 @@ services:
       - redis
     volumes:
       - ./backend:/app
-    command: celery -A app.core.celery_app worker --loglevel=info --concurrency=4 -Q campaigns,messages,analytics,celery
+    command: celery -A app.core.celery_app worker --loglevel=info --concurrency=4 -Q celery,campaigns
 
   celery_beat:
     build:
@@ -90,7 +88,7 @@ services:
       - celery_worker
     volumes:
       - ./backend:/app
-    command: celery -A app.core.celery_app beat --loglevel=info
+    command: celery -A app.core.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
 
   frontend:
     build:
@@ -105,9 +103,9 @@ services:
     depends_on:
       - backend
     volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+      # Only what is edited. Changes to package.json need a rebuild (make dev).
+      - ./frontend/src:/app/src:ro
+      - ./frontend/tailwind.config.js:/app/tailwind.config.js:ro
 
   nginx:
     image: nginx:alpine

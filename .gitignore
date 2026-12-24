@@ -19,6 +19,8 @@ htmlcov/
 .ruff_cache/
 
 # Environment
+.env
+.env.local
 .env.*.local
 !.env.example
 
@@ -31,6 +33,7 @@ yarn-error.log*
 
 # Next.js
 .next/
+*.tsbuildinfo
 out/
 .vercel
 

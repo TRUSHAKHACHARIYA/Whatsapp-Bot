@@ -1,17 +1,21 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState, useEffect, useRef } from "react";
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Search, Send, Paperclip, Bot, Headset, MoreHorizontal,
-  Circle, CheckCheck, MessageSquare, Filter, Plus, RefreshCw
+  Search, Send, Paperclip, Bot, Headset, AlertCircle,
+  Circle, Check, CheckCheck, MessageSquare, RefreshCw
 } from "lucide-react";
-import { apiClient } from "@/services/api";
+import { apiClient, chatApi, inboxSocketUrl, MOCK_API } from "@/services/api";
+import { getApiErrorMessage } from "@/lib/api-error";
+import { useAgents } from "@/hooks/useAgents";
+import { MessageMedia } from "./MessageMedia";
 import { useAuthStore } from "@/store/auth.store";
-import { Avatar, Badge, Button, Spinner, EmptyState } from "@/components/ui";
-import { cn, formatTime, STAGE_STYLES } from "@/lib/utils";
+import { Avatar, Button, Spinner, EmptyState } from "@/components/ui";
+import { cn, formatTime } from "@/lib/utils";
+import Link from "next/link";
 import { toast } from "sonner";
-import AppLayout, { Topbar } from "@/components/layout/AppLayout";
+import AppLayout from "@/components/layout/AppLayout";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -34,15 +38,26 @@ interface Message {
   status: string;
   is_internal_note: boolean;
   sent_by_agent_id?: string;
+  has_media: boolean;
+  mime_type?: string | null;
+  filename?: string | null;
+  error?: string | null;
   created_at: string;
 }
 
 // ─── API calls ────────────────────────────────────────────────────────────────
 
-const fetchConversations = (filter: string) =>
-  apiClient.get("/chat/conversations", {
-    params: filter === "mine" ? { assigned_to_me: true } : filter === "bot" ? { status: "bot" } : filter === "unread" ? { unread_only: true } : {},
-  }).then((r) => r.data);
+const FILTERS: Record<string, { status?: string; assigned_to_me?: boolean; unread_only?: boolean }> = {
+  all: {},
+  unread: { unread_only: true },
+  mine: { assigned_to_me: true },
+  open: { status: "open" }, // waiting for someone to pick it up
+  bot: { status: "bot" },
+  resolved: { status: "resolved" },
+};
+
+const fetchConversations = (filter: string, search: string) =>
+  chatApi.conversations({ ...FILTERS[filter], search: search || undefined, limit: 100 }).then((r) => r.data);
 
 const fetchMessages = (convId: string) =>
   apiClient.get(`/chat/conversations/${convId}/messages`).then((r) => r.data);
@@ -61,12 +76,21 @@ export default function InboxPage() {
   const [messageInput, setMessageInput] = useState("");
   const [sendingNote, setSendingNote] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const { data: agents = [] } = useAgents();
+
+  // Links from the dashboard and the bell: ?conversation=<id> and ?filter=unread
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("conversation")) setSelectedId(params.get("conversation"));
+    if (FILTERS[params.get("filter") || ""]) setFilter(params.get("filter")!);
+  }, []);
 
   const { data: conversations = [], isLoading: loadingConvs, refetch } = useQuery({
-    queryKey: ["conversations", filter],
-    queryFn: () => fetchConversations(filter),
-    refetchInterval: 10000,
+    queryKey: ["conversations", filter, search],
+    queryFn: () => fetchConversations(filter, search),
+    refetchInterval: 20_000, // in case the live connection is down
+    placeholderData: keepPreviousData,
   });
 
   const { data: activeConv } = useQuery({
@@ -79,74 +103,123 @@ export default function InboxPage() {
     queryKey: ["messages", selectedId],
     queryFn: () => fetchMessages(selectedId!),
     enabled: !!selectedId,
-    refetchInterval: 5000,
+    refetchInterval: 20_000,
   });
 
-  // WebSocket connection
+  // Live updates, reconnecting for as long as the inbox is open
+  const tenantId = user?.tenant_id;
   useEffect(() => {
-    if (!user?.tenant_id) return;
-    const token = localStorage.getItem("access_token");
-    const ws = new WebSocket(`ws://localhost:8000/api/chat/ws/${user.tenant_id}?token=${token}`);
-    wsRef.current = ws;
-    ws.onmessage = (e) => {
-      const event = JSON.parse(e.data);
-      if (event.event === "new_message") {
-        qc.invalidateQueries({ queryKey: ["messages", event.conversation_id] });
-        qc.invalidateQueries({ queryKey: ["conversations"] });
-      }
-      if (event.event === "agent_takeover" || event.event === "conversation_assigned") {
-        qc.invalidateQueries({ queryKey: ["conversations"] });
-        qc.invalidateQueries({ queryKey: ["conversation", event.conversation_id] });
-      }
-    };
-    const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 25000);
-    return () => { clearInterval(ping); ws.close(); };
-  }, [user?.tenant_id, qc]);
+    if (!tenantId || MOCK_API) return;
+    let ws: WebSocket;
+    let retry: ReturnType<typeof setTimeout>;
+    let closed = false;
 
+    const connect = () => {
+      ws = new WebSocket(inboxSocketUrl(tenantId));
+      ws.onopen = () => {
+        // Catch up on anything missed while disconnected
+        qc.invalidateQueries({ queryKey: ["conversations"] });
+        qc.invalidateQueries({ queryKey: ["messages"] });
+      };
+      ws.onmessage = (e) => {
+        if (e.data === "pong") return;
+        const event = JSON.parse(e.data);
+        qc.invalidateQueries({ queryKey: ["messages", event.conversation_id] });
+        // Refetching the conversation on screen marks it read, so load the badges after it
+        qc.invalidateQueries({ queryKey: ["conversation", event.conversation_id] })
+          .then(() => qc.invalidateQueries({ queryKey: ["conversations"] }));
+      };
+      ws.onclose = () => { if (!closed) retry = setTimeout(connect, 5000); };
+    };
+    connect();
+    const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 25_000);
+    return () => {
+      closed = true;
+      clearInterval(ping);
+      clearTimeout(retry);
+      ws.close();
+    };
+  }, [tenantId, qc]);
+
+  // Scroll only for a new message, so reading back through history is not interrupted
+  const lastMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    messagesEndRef.current?.scrollIntoView({ block: "end" });
+  }, [selectedId, lastMessageId]);
+
+  // Opening a conversation marks it read on the server; refresh the badges
+  const openedId = activeConv?.id;
+  useEffect(() => {
+    if (openedId) qc.invalidateQueries({ queryKey: ["conversations"] });
+  }, [openedId, qc]);
+
+  const selectConversation = (id: string) => {
+    setSelectedId(id);
+    setMessageInput(""); // a draft must never go to someone else
+    setSendingNote(false);
+  };
+
+  const refreshSelected = () => {
+    qc.invalidateQueries({ queryKey: ["messages", selectedId] });
+    qc.invalidateQueries({ queryKey: ["conversations"] });
+    qc.invalidateQueries({ queryKey: ["conversation", selectedId] });
+  };
+
+  // The server records a rejected message and says why, rather than failing the request
+  const reportIfFailed = (res: { data: { status: string; error?: string | null } }) => {
+    if (res.data.status === "failed") toast.error(res.data.error || "WhatsApp did not accept the message.");
+    refreshSelected();
+  };
+
+  const mediaMutation = useMutation({
+    mutationFn: (file: File) => chatApi.sendMedia(selectedId!, file, messageInput.trim()),
+    onSuccess: (res) => { setMessageInput(""); reportIfFailed(res); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to send the file.")),
+  });
+
+  const assignMutation = useMutation({
+    mutationFn: (agentId: string | null) => chatApi.assign(selectedId!, agentId),
+    onSuccess: () => { refreshSelected(); toast.success("Assignment updated."); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to assign.")),
+  });
 
   const sendMutation = useMutation({
     mutationFn: (payload: { content: string; is_internal_note: boolean }) =>
       apiClient.post(`/chat/conversations/${selectedId}/messages`, payload),
-    onSuccess: () => {
-      setMessageInput("");
-      qc.invalidateQueries({ queryKey: ["messages", selectedId] });
-      qc.invalidateQueries({ queryKey: ["conversations"] });
-    },
-    onError: () => toast.error("Failed to send message"),
+    onSuccess: (res) => { setMessageInput(""); reportIfFailed(res); },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to send message.")),
   });
 
   const takeoverMutation = useMutation({
     mutationFn: () => apiClient.post(`/chat/conversations/${selectedId}/takeover`),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["conversation", selectedId] });
-      qc.invalidateQueries({ queryKey: ["conversations"] });
+      refreshSelected();
       toast.success("You took over the conversation. Bot paused.");
     },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to take over.")),
   });
 
   const handbackMutation = useMutation({
     mutationFn: () => apiClient.post(`/chat/conversations/${selectedId}/handback`),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["conversation", selectedId] });
+      refreshSelected();
       toast.success("Conversation returned to bot.");
     },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to return it to the bot.")),
   });
 
   const resolvedMutation = useMutation({
     mutationFn: () =>
       apiClient.patch(`/chat/conversations/${selectedId}/status`, { status: "resolved" }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["conversations"] });
-      qc.invalidateQueries({ queryKey: ["conversation", selectedId] });
+      refreshSelected();
       toast.success("Conversation resolved.");
     },
+    onError: (err) => toast.error(getApiErrorMessage(err, "Failed to resolve.")),
   });
 
   const handleSend = (isNote = false) => {
-    if (!messageInput.trim() || !selectedId) return;
+    if (!messageInput.trim() || !selectedId || sendMutation.isPending) return;
     sendMutation.mutate({ content: messageInput.trim(), is_internal_note: isNote });
   };
 
@@ -154,13 +227,9 @@ export default function InboxPage() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(sendingNote); }
   };
 
-  const filtered = conversations.filter((c: Conversation) =>
-    search === "" ||
-    c.contact.name?.toLowerCase().includes(search.toLowerCase()) ||
-    c.contact.phone.includes(search)
-  );
-
-  const selected = selectedId ? conversations.find((c: Conversation) => c.id === selectedId) || activeConv : null;
+  const selected: Conversation | null = selectedId
+    ? activeConv || conversations.find((c: Conversation) => c.id === selectedId) || null
+    : null;
 
   return (
     <AppLayout>
@@ -181,20 +250,20 @@ export default function InboxPage() {
           </div>
 
           {/* Filter tabs */}
-          <div className="flex gap-1 px-3 py-2 border-b border-gray-100 overflow-x-auto">
-            {["all", "mine", "bot", "unread"].map((f) => (
+          <div className="flex flex-wrap gap-1 px-3 py-2 border-b border-gray-100">
+            {Object.keys(FILTERS).map((f) => (
               <button
                 key={f}
                 onClick={() => setFilter(f)}
                 className={cn(
-                  "px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors",
+                  "px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors",
                   filter === f ? "bg-green-50 text-green-700" : "text-gray-500 hover:text-gray-700"
                 )}
               >
                 {f.charAt(0).toUpperCase() + f.slice(1)}
               </button>
             ))}
-            <button onClick={() => refetch()} className="ml-auto text-gray-400 hover:text-gray-600">
+            <button onClick={() => refetch()} aria-label="Refresh" className="ml-auto text-gray-400 hover:text-gray-600">
               <RefreshCw size={12} />
             </button>
           </div>
@@ -203,13 +272,13 @@ export default function InboxPage() {
           <div className="flex-1 overflow-y-auto">
             {loadingConvs ? (
               <div className="flex justify-center py-8"><Spinner /></div>
-            ) : filtered.length === 0 ? (
+            ) : conversations.length === 0 ? (
               <EmptyState icon={<MessageSquare size={32} />} title="No conversations" description="Conversations will appear here." />
             ) : (
-              filtered.map((conv: Conversation) => (
+              conversations.map((conv: Conversation) => (
                 <button
                   key={conv.id}
-                  onClick={() => setSelectedId(conv.id)}
+                  onClick={() => selectConversation(conv.id)}
                   className={cn(
                     "w-full flex items-start gap-2.5 px-3 py-3 border-b border-gray-50 hover:bg-gray-50 transition-colors text-left",
                     selectedId === conv.id && "bg-green-50"
@@ -271,12 +340,11 @@ export default function InboxPage() {
                       Return to Bot
                     </Button>
                   )}
-                  <Button size="sm" onClick={() => resolvedMutation.mutate()} loading={resolvedMutation.isPending}>
-                    Resolve
-                  </Button>
-                  <button className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-50">
-                    <MoreHorizontal size={15} />
-                  </button>
+                  {selected.status !== "resolved" && (
+                    <Button size="sm" onClick={() => resolvedMutation.mutate()} loading={resolvedMutation.isPending}>
+                      Resolve
+                    </Button>
+                  )}
                 </div>
               </div>
 
@@ -299,11 +367,25 @@ export default function InboxPage() {
                             ? "bg-white border border-gray-100 text-gray-900 rounded-tl-sm"
                             : "bg-green-100 text-gray-900 rounded-tr-sm"
                         )}>
-                          <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                          {msg.has_media && <MessageMedia message={msg} />}
+                          {msg.content ? (
+                            <p className="whitespace-pre-wrap break-words leading-relaxed">{msg.content}</p>
+                          ) : !msg.has_media && (
+                            <p className="text-gray-400 italic">{msg.filename || `[${msg.message_type}]`}</p>
+                          )}
+                          {msg.status === "failed" && (
+                            <p className="flex items-start gap-1 text-xs text-red-600 mt-1">
+                              <AlertCircle size={12} className="flex-shrink-0 mt-0.5" />
+                              Not delivered. {msg.error}
+                            </p>
+                          )}
                           <div className="flex items-center justify-end gap-1 mt-1">
                             <span className="text-[10px] text-gray-400">{formatTime(msg.created_at)}</span>
-                            {msg.direction === "outbound" && (
-                              <CheckCheck size={11} className={msg.status === "read" ? "text-green-500" : "text-gray-400"} />
+                            {msg.direction === "outbound" && msg.status === "sent" && (
+                              <Check size={11} className="text-gray-400" aria-label="Sent" />
+                            )}
+                            {msg.direction === "outbound" && ["delivered", "read"].includes(msg.status) && (
+                              <CheckCheck size={11} aria-label={msg.status} className={msg.status === "read" ? "text-blue-500" : "text-gray-400"} />
                             )}
                           </div>
                         </div>
@@ -338,8 +420,33 @@ export default function InboxPage() {
                       className="flex-1 text-sm bg-transparent resize-none outline-none text-gray-900 placeholder:text-gray-400"
                     />
                     <div className="flex items-center gap-1 flex-shrink-0">
-                      <button className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600"><Paperclip size={15} /></button>
+                      {!sendingNote && (
+                        <>
+                          <input
+                            ref={fileInput}
+                            type="file"
+                            aria-label="Attachment"
+                            className="hidden"
+                            accept="image/jpeg,image/png,video/mp4,audio/mpeg,audio/ogg,.pdf,.txt,.doc,.docx,.xls,.xlsx"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) mediaMutation.mutate(file);
+                              e.target.value = "";
+                            }}
+                          />
+                          <button
+                            aria-label="Attach a file"
+                            title="Send a file. Text you have typed becomes its caption."
+                            disabled={mediaMutation.isPending}
+                            onClick={() => fileInput.current?.click()}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600"
+                          >
+                            {mediaMutation.isPending ? <Spinner size={15} /> : <Paperclip size={15} />}
+                          </button>
+                        </>
+                      )}
                       <button
+                        aria-label={sendingNote ? "Save note" : "Send"}
                         onClick={() => handleSend(sendingNote)}
                         disabled={!messageInput.trim() || sendMutation.isPending}
                         className="w-8 h-8 bg-green-500 rounded-lg flex items-center justify-center hover:bg-green-600 transition-colors disabled:opacity-40"
@@ -361,7 +468,7 @@ export default function InboxPage() {
 
             {/* Contact panel */}
             <div className="w-64 bg-white border-l border-gray-100 overflow-y-auto flex-shrink-0">
-              <div className="p-4 text-center border-b border-gray-100">
+              <div className="p-4 flex flex-col items-center text-center border-b border-gray-100">
                 <Avatar name={selected.contact?.name || selected.contact?.phone || "?"} size="lg" />
                 <div className="text-sm font-semibold text-gray-900 mt-2">
                   {selected.contact?.name || "Unknown"}
@@ -393,15 +500,21 @@ export default function InboxPage() {
                   </div>
                 </div>
 
-                {selected.assigned_agent && (
-                  <div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider font-medium mb-2">Assigned To</div>
-                    <div className="flex items-center gap-2">
-                      <Avatar name={selected.assigned_agent.name} size="sm" />
-                      <span className="text-xs text-gray-700">{selected.assigned_agent.name}</span>
-                    </div>
-                  </div>
-                )}
+                <div>
+                  <label htmlFor="assignee" className="block text-[10px] text-gray-400 uppercase tracking-wider font-medium mb-2">Assigned To</label>
+                  <select
+                    id="assignee"
+                    value={selected.assigned_agent?.id || ""}
+                    disabled={assignMutation.isPending}
+                    onChange={(e) => assignMutation.mutate(e.target.value || null)}
+                    className="w-full text-xs border border-gray-200 rounded-lg px-2 py-1.5 bg-white text-gray-700"
+                  >
+                    <option value="">Nobody</option>
+                    {agents.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}{a.is_online ? " (online)" : ""}</option>
+                    ))}
+                  </select>
+                </div>
 
                 <div>
                   <div className="text-[10px] text-gray-400 uppercase tracking-wider font-medium mb-2">Status</div>
@@ -415,12 +528,12 @@ export default function InboxPage() {
                   </div>
                 </div>
 
-                <a
+                <Link
                   href={`/leads?contact=${selected.contact?.id}`}
                   className="block w-full text-center text-xs text-green-600 hover:underline py-1"
                 >
                   View Lead Profile →
-                </a>
+                </Link>
               </div>
             </div>
           </div>

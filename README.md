@@ -8,7 +8,7 @@ Multi-tenant WhatsApp Business SaaS platform for small businesses.
 
 | Layer | Tech |
 |---|---|
-| Frontend | Next.js 14, TypeScript, Tailwind CSS, React Query, Zustand |
+| Frontend | Next.js 16, TypeScript, Tailwind CSS, React Query, Zustand |
 | Backend | FastAPI, SQLAlchemy (async), Pydantic v2 |
 | Database | PostgreSQL 16 |
 | Cache / Queue | Redis 7, Celery |
@@ -65,41 +65,37 @@ wapisend/
 git clone <repo>
 cd wapisend
 cp backend/.env.example backend/.env
-# Edit backend/.env with your keys
 ```
 
 ### 2. Environment variables (`backend/.env`)
 
-```env
-SECRET_KEY=your-secret-key-here
-DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/wapisend
-REDIS_URL=redis://redis:6379/0
+`backend/.env.example` lists every setting with a comment. The ones to fill in:
 
-# Meta WhatsApp Cloud API
-WHATSAPP_VERIFY_TOKEN=your_webhook_verify_token
+| Variable | Needed for |
+|---|---|
+| `SECRET_KEY` | Always. The API will not start with the example value unless `DEBUG=true` |
+| `FRONTEND_URL`, `ALLOWED_ORIGINS` | Emailed links, and the browser being allowed to call the API |
+| `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Receiving messages. Unsigned webhooks are rejected |
+| `RAZORPAY_*` | Payments: API keys, webhook secret and six plan ids |
+| `SMTP_*`, `EMAIL_FROM` | Password reset and reminder emails |
+| `R2_*` | Optional. Keeps received files after Meta deletes them |
 
-# Razorpay
-RAZORPAY_KEY_ID=rzp_live_xxxxx
-RAZORPAY_KEY_SECRET=xxxxx
-
-# Cloudflare R2
-R2_ACCOUNT_ID=xxxxx
-R2_ACCESS_KEY=xxxxx
-R2_SECRET_KEY=xxxxx
-R2_BUCKET_NAME=wapisend-media
-```
+`docker-compose.yml` also reads `POSTGRES_PASSWORD` from a `.env` file next to it. Set it before the
+first production start: Postgres stores it when the database is created.
 
 ### 3. Start with Docker
 
 ```bash
-docker-compose up -d
+make prod   # nginx on port 80, everything else private
+make dev    # hot reload, frontend on 3000 and API on 8000
+make seed   # optional demo data: acme-furniture / raj@acmefurniture.com / demo1234
 ```
 
-Services:
-- Frontend: http://localhost:3000
-- Backend API: http://localhost:8000
-- API Docs: http://localhost:8000/api/docs (debug mode only)
-- Nginx: http://localhost:80
+Database migrations run every time the backend starts. The bundled nginx serves plain HTTP, so put HTTPS in
+front of it (a load balancer, Cloudflare or certbot) before going live. Meta only calls HTTPS webhooks.
+
+Run the API as a single process: the live inbox keeps its WebSocket connections in memory. Celery
+workers can be scaled; run exactly one `celery_beat`, which starts scheduled campaigns.
 
 ### 4. Local development (without Docker)
 
@@ -108,14 +104,32 @@ Services:
 cd backend
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
+python scripts/migrate.py        # also upgrades databases made by older versions
+python -m scripts.seed           # optional demo data
 uvicorn app.main:app --reload --port 8000
+```
+
+In two more terminals, for campaigns and scheduled work:
+```bash
+celery -A app.core.celery_app worker --loglevel=info -Q celery,campaigns
+```
+```bash
+celery -A app.core.celery_app beat --loglevel=info
 ```
 
 **Frontend:**
 ```bash
 cd frontend
+cp .env.example .env.local
 npm install
 npm run dev
+```
+
+**Tests** (need Postgres, and an empty database whose name contains `test`):
+```bash
+cd backend && pip install pytest pytest-asyncio
+createdb -h localhost -U postgres wapisend_test
+pytest
 ```
 
 ---
@@ -146,7 +160,7 @@ npm run dev
 | GET | `/api/campaigns/` | List campaigns |
 | POST | `/api/campaigns/` | Create campaign |
 | PATCH | `/api/campaigns/{id}` | Update draft |
-| POST | `/api/campaigns/{id}/send` | Trigger broadcast |
+| POST | `/api/campaigns/{id}/send` | Send now, or resume a paused one |
 | DELETE | `/api/campaigns/{id}` | Delete campaign |
 
 ### WhatsApp
@@ -156,6 +170,38 @@ npm run dev
 | POST | `/api/whatsapp/webhook` | Receive messages/status |
 | GET | `/api/whatsapp/accounts` | List WA accounts |
 | POST | `/api/whatsapp/accounts` | Connect WA account |
+
+### Contacts
+| Method | Endpoint | Description |
+|---|---|---|
+| GET, POST | `/api/contacts/` | List (search, tag) and add |
+| PATCH, DELETE | `/api/contacts/{id}` | Update or delete |
+| GET | `/api/contacts/tags` | Tags in use |
+| POST | `/api/contacts/import/csv` | CSV import |
+
+### Inbox
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/chat/conversations` | List, with status, unread, assigned and search filters |
+| GET, POST | `/api/chat/conversations/{id}/messages` | History; send a reply or internal note |
+| POST | `/api/chat/conversations/{id}/media` | Send a file |
+| GET | `/api/chat/messages/{id}/media` | Download an attachment |
+| POST | `/api/chat/conversations/{id}/takeover`, `/handback` | Pause or resume the bot |
+| PATCH | `/api/chat/conversations/{id}/assign`, `/status` | Assign, resolve |
+| WS | `/api/chat/ws/{tenant_id}` | Live updates |
+
+### Bot
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/bot/templates` | Ready-made flows |
+| POST | `/api/bot/flows/from-template` | Start from one |
+| POST | `/api/bot/flows/{id}/save`, `/activate`, `/test` | Edit, go live, try without sending |
+
+### Billing
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/subscriptions/create`, `/verify-payment`, `/cancel` | Razorpay checkout |
+| POST | `/api/subscriptions/webhook` | Razorpay events |
 
 ### Analytics
 | Method | Endpoint | Description |
@@ -189,7 +235,7 @@ subscriptions    — Razorpay billing per tenant
 
 ## MVP Development Phases
 
-### Phase 1 — Foundation ✅ (this PR)
+### Phase 1 — Foundation
 - [x] Multi-tenant architecture
 - [x] JWT auth (signup, login, refresh, password reset)
 - [x] Role-based access (owner / admin / agent)
@@ -198,27 +244,27 @@ subscriptions    — Razorpay billing per tenant
 - [x] Full database schema
 
 ### Phase 2 — Automation
-- [ ] Menu bot builder (visual flow editor)
-- [ ] FAQ engine management UI
-- [ ] Dynamic lead form builder
-- [ ] Form → Contact → Lead pipeline
+- [x] Menu bot builder (visual flow editor)
+- [x] FAQ engine management UI
+- [x] Dynamic lead form builder
+- [x] Form → Contact → Lead pipeline
 
 ### Phase 3 — Live Chat
-- [ ] Real-time inbox (WebSocket or polling)
-- [ ] Agent assignment + takeover
-- [ ] Internal notes
-- [ ] Conversation history
+- [x] Real-time inbox (WebSocket)
+- [x] Agent assignment + takeover
+- [x] Internal notes
+- [x] Conversation history
 
 ### Phase 4 — Growth
-- [ ] Broadcast campaigns
-- [ ] Razorpay subscription billing
-- [ ] Analytics dashboard
-- [ ] Template management
+- [x] Broadcast campaigns
+- [x] Razorpay subscription billing
+- [x] Analytics dashboard
+- [x] Template management
 
 ### Phase 5 — White Label
-- [ ] Custom domain support
-- [ ] Logo + theme customization
-- [ ] Email branding
+- [x] Custom domain support
+- [x] Logo + theme customization
+- [x] Email branding
 
 ---
 
@@ -237,8 +283,23 @@ subscriptions    — Razorpay billing per tenant
 1. Go to [Meta Developer Portal](https://developers.facebook.com)
 2. Create a WhatsApp app
 3. Add webhook URL: `https://yourdomain.com/api/whatsapp/webhook`
-4. Set verify token to match `WHATSAPP_VERIFY_TOKEN` in `.env`
-5. Subscribe to: `messages`, `message_deliveries`, `message_reads`
+4. Set verify token to match `WHATSAPP_VERIFY_TOKEN` in `.env`, and put the app's **App Secret** in `WHATSAPP_APP_SECRET`
+5. Subscribe to the `messages` field (it includes delivery and read receipts)
+6. Connect the number in the app under Settings → WhatsApp Account
+
+## Razorpay Setup
+
+1. Create six subscription plans (three plans, monthly and annual) and copy their ids into `RAZORPAY_PLAN_*`
+2. Add the webhook `https://yourdomain.com/api/subscriptions/webhook` with the `subscription.*` events
+3. Put that webhook's own secret in `RAZORPAY_WEBHOOK_SECRET`
+
+A workspace whose trial or plan has ended keeps its inbox but cannot send campaigns.
+
+## White Label
+
+Set the logo, colour and domain under Settings. Point the customer's domain at the server with a CNAME
+record, add it to `ALLOWED_ORIGINS` if the API is on another host, and issue an HTTPS certificate for it.
+`/login?workspace=<slug>` shows the same branding without a domain.
 
 ---
 

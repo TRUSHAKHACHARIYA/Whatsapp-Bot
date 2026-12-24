@@ -1,18 +1,25 @@
-from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+
+import logging
+import re
+import secrets
+from datetime import timedelta
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from pydantic import BaseModel, EmailStr
-import re
+from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel, EmailStr, Field
 
+from app.core.config import settings
+from app.core.email import send_email
+from app.core.utils import utcnow
 from app.database.session import get_db
 from app.database.models import User, Tenant
 from app.auth import service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+logger = logging.getLogger(__name__)
 
 
 # ─── Schemas ──────────────────────────────────────────────────────────────────
@@ -21,7 +28,7 @@ class SignupRequest(BaseModel):
     company_name: str
     owner_name: str
     owner_email: EmailStr
-    password: str
+    password: str = Field(min_length=8, max_length=72)
 
     def derive_slug(self) -> str:
         slug = re.sub(r"[^a-z0-9]", "-", self.company_name.lower())
@@ -53,7 +60,7 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirm(BaseModel):
     token: str
-    new_password: str
+    new_password: str = Field(min_length=8, max_length=72)
 
 
 # ─── Endpoints ────────────────────────────────────────────────────────────────
@@ -61,6 +68,8 @@ class PasswordResetConfirm(BaseModel):
 @router.post("/signup", status_code=201)
 async def signup(payload: SignupRequest, db: AsyncSession = Depends(get_db)):
     slug = payload.derive_slug()
+    if not slug:
+        raise HTTPException(status_code=400, detail="Company name must contain letters or numbers.")
 
     try:
         tenant, user = await service.register_tenant(
@@ -72,10 +81,12 @@ async def signup(payload: SignupRequest, db: AsyncSession = Depends(get_db)):
             password=payload.password,
         )
         await db.commit()
-    except Exception as e:
+    except IntegrityError:
         await db.rollback()
-        if "unique" in str(e).lower():
-            raise HTTPException(status_code=400, detail="Company slug already exists. Try a different company name.")
+        raise HTTPException(status_code=400, detail="Company slug already exists. Try a different company name.")
+    except Exception:
+        await db.rollback()
+        logger.exception("Registration failed")
         raise HTTPException(status_code=500, detail="Registration failed.")
 
     access_token = service.create_access_token(str(user.id), str(tenant.id), user.role)
@@ -145,9 +156,36 @@ async def refresh_token(payload: RefreshRequest, db: AsyncSession = Depends(get_
 
 
 @router.post("/password-reset/request")
-async def request_password_reset(payload: PasswordResetRequest, db: AsyncSession = Depends(get_db)):
-    # In production: generate token, save to DB, send email
-    # For MVP: return success always (don't leak user existence)
+async def request_password_reset(
+    payload: PasswordResetRequest,
+    background: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    tenant = await db.scalar(
+        select(Tenant).where(Tenant.slug == payload.tenant_slug, Tenant.is_active == True)
+    )
+    user = await service.get_user_by_email(db, payload.email, tenant.id) if tenant else None
+
+    if user and user.is_active:
+        token = secrets.token_urlsafe(32)
+        user.reset_token = service.hash_reset_token(token)
+        user.reset_token_expires = utcnow() + timedelta(minutes=settings.PASSWORD_RESET_EXPIRE_MINUTES)
+        await db.commit()
+
+        link = f"{settings.FRONTEND_URL.rstrip('/')}/reset-password?token={token}"
+        # Sent after the response, so timing does not reveal whether the account exists.
+        background.add_task(
+            send_email,
+            user.email,
+            f"Reset your {tenant.name} password",
+            f"Hi {user.name},\n\n"
+            f"Use this link to choose a new password for {tenant.name}:\n{link}\n\n"
+            f"It expires in {settings.PASSWORD_RESET_EXPIRE_MINUTES} minutes. "
+            "If you didn't ask for this, you can ignore this email.\n",
+            tenant,
+        )
+
+    # Same answer either way: don't reveal which accounts exist.
     return {"message": "If the email exists, a reset link has been sent."}
 
 
@@ -155,8 +193,8 @@ async def request_password_reset(payload: PasswordResetRequest, db: AsyncSession
 async def confirm_password_reset(payload: PasswordResetConfirm, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(User).where(
-            User.reset_token == payload.token,
-            User.reset_token_expires > datetime.utcnow(),
+            User.reset_token == service.hash_reset_token(payload.token),
+            User.reset_token_expires > utcnow(),
         )
     )
     user = result.scalar_one_or_none()

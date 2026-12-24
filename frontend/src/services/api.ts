@@ -1,6 +1,6 @@
 import axios, { AxiosInstance } from "axios";
 
-const MOCK_API = process.env.NEXT_PUBLIC_MOCK_API === "true";
+export const MOCK_API = process.env.NEXT_PUBLIC_MOCK_API === "true";
 const BASE_URL = MOCK_API
   ? "/api"
   : process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
@@ -9,9 +9,16 @@ const BASE_URL = MOCK_API
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: BASE_URL,
-  headers: { "Content-Type": "application/json" },
   timeout: 30000,
 });
+
+/** Address of the live inbox socket, on the same server as the API. */
+export function inboxSocketUrl(tenantId: string): string {
+  const base = new URL(BASE_URL, window.location.origin);
+  const token = localStorage.getItem("access_token") || "";
+  const protocol = base.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${base.host}${base.pathname}/chat/ws/${tenantId}?token=${encodeURIComponent(token)}`;
+}
 
 // ─── Auth interceptors ────────────────────────────────────────────────────────
 
@@ -27,7 +34,9 @@ apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
     const original = error.config;
-    if (error.response?.status === 401 && !original._retry) {
+    // A 401 from /auth/* means wrong credentials, not an expired session.
+    const expired = error.response?.status === 401 && !original.url?.startsWith("/auth/");
+    if (expired && !original._retry) {
       original._retry = true;
       try {
         const refreshToken = localStorage.getItem("refresh_token");
@@ -75,7 +84,7 @@ export const authApi = {
 // ─── Leads ────────────────────────────────────────────────────────────────────
 
 export const leadsApi = {
-  list: (params?: { stage?: string; search?: string; skip?: number; limit?: number }) =>
+  list: (params?: { stage?: string; search?: string; contact_id?: string; skip?: number; limit?: number }) =>
     apiClient.get("/leads/", { params }),
 
   stats: () => apiClient.get("/leads/stats"),
@@ -85,16 +94,80 @@ export const leadsApi = {
     stage?: string;
     source?: string;
     notes?: string;
-    value?: number;
+    value?: number | null;
+    assigned_agent_id?: string | null;
   }) => apiClient.post("/leads/", data),
 
-  update: (id: string, data: { stage?: string; notes?: string; value?: number }) =>
+  update: (id: string, data: { stage?: string; notes?: string; value?: number | null; assigned_agent_id?: string | null }) =>
     apiClient.patch(`/leads/${id}`, data),
 
   delete: (id: string) => apiClient.delete(`/leads/${id}`),
 };
 
+// ─── Contacts ─────────────────────────────────────────────────────────────────
+
+export interface Contact {
+  id: string;
+  phone: string;
+  name: string | null;
+  email: string | null;
+  city: string | null;
+  tags: string[];
+  source: string | null;
+  opted_out: boolean;
+  created_at: string;
+}
+
+export const contactsApi = {
+  list: (params?: { search?: string; tag?: string; opted_out?: boolean; skip?: number; limit?: number }) =>
+    apiClient.get<{ total: number; contacts: Contact[] }>("/contacts/", { params }),
+
+  tags: () => apiClient.get<string[]>("/contacts/tags"),
+
+  create: (data: Partial<Contact> & { phone: string }) =>
+    apiClient.post<{ id: string; phone: string }>("/contacts/", data),
+
+  update: (id: string, data: Partial<Contact>) => apiClient.patch(`/contacts/${id}`, data),
+
+  delete: (id: string) => apiClient.delete(`/contacts/${id}`),
+
+  importCsv: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return apiClient.post<{ created: number; skipped: number; errors: string[] }>("/contacts/import/csv", body, {
+      timeout: 120_000,
+    });
+  },
+};
+
+// ─── Chat ─────────────────────────────────────────────────────────────────────
+
+export const chatApi = {
+  conversations: (params?: { status?: string; assigned_to_me?: boolean; unread_only?: boolean; search?: string; limit?: number }) =>
+    apiClient.get("/chat/conversations", { params }),
+
+  agents: () => apiClient.get("/chat/agents"),
+
+  assign: (id: string, agent_id: string | null) =>
+    apiClient.patch(`/chat/conversations/${id}/assign`, { agent_id }),
+
+  sendMedia: (id: string, file: File, caption: string) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("caption", caption);
+    return apiClient.post(`/chat/conversations/${id}/media`, body, { timeout: 120_000 });
+  },
+
+  media: (messageId: string) =>
+    apiClient.get<Blob>(`/chat/messages/${messageId}/media`, { responseType: "blob" }),
+};
+
 // ─── Campaigns ────────────────────────────────────────────────────────────────
+
+export interface AudienceFilter {
+  tags: string[];
+  lead_stages: string[];
+}
 
 export const campaignsApi = {
   list: (status?: string) => apiClient.get("/campaigns/", { params: { status } }),
@@ -102,13 +175,20 @@ export const campaignsApi = {
   create: (data: {
     name: string;
     template_name: string;
-    audience_filter?: object;
+    template_language?: string;
+    template_variables?: string[];
+    audience_filter?: AudienceFilter;
     scheduled_at?: string;
   }) => apiClient.post("/campaigns/", data),
 
   update: (id: string, data: object) => apiClient.patch(`/campaigns/${id}`, data),
 
   send: (id: string) => apiClient.post(`/campaigns/${id}/send`),
+
+  unschedule: (id: string) => apiClient.post(`/campaigns/${id}/unschedule`),
+
+  previewAudience: (filter: AudienceFilter) =>
+    apiClient.post<{ count: number }>("/campaigns/audience-preview", filter),
 
   delete: (id: string) => apiClient.delete(`/campaigns/${id}`),
 };
@@ -117,6 +197,7 @@ export const campaignsApi = {
 
 export const analyticsApi = {
   dashboard: (days = 30) => apiClient.get("/analytics/dashboard", { params: { days } }),
+  timeseries: (days = 7) => apiClient.get("/analytics/timeseries", { params: { days } }),
   agentPerformance: (days = 30) =>
     apiClient.get("/analytics/agent-performance", { params: { days } }),
   faqPerformance: () => apiClient.get("/analytics/faq-performance"),

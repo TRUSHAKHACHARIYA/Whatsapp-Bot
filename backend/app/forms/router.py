@@ -3,13 +3,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.database.session import get_db
 from app.database.models import Form, FormField, FormResponse, Contact, FormFieldType, User
 from app.auth.dependencies import get_current_user, require_admin_or_owner
+from app.core.utils import normalize_phone, phone_variants
+from app.forms.service import record_response, validate_answer
 
 router = APIRouter(prefix="/forms", tags=["forms"])
 
@@ -18,7 +20,7 @@ class FormFieldSchema(BaseModel):
     label: str
     field_type: FormFieldType
     is_required: bool = True
-    order: int = 0
+    order: Optional[int] = None  # defaults to the end of the form
     options: list[str] = []
     placeholder: Optional[str] = None
     maps_to: Optional[str] = None  # name, email, phone, city
@@ -130,8 +132,8 @@ async def create_form(
     for i, field_data in enumerate(payload.fields):
         field = FormField(
             form_id=form.id,
-            order=field_data.order if field_data.order else i,
-            **field_data.model_dump(exclude={"order"} if not field_data.order else set()),
+            order=field_data.order if field_data.order is not None else i,
+            **field_data.model_dump(exclude={"order"}),
         )
         db.add(field)
 
@@ -169,6 +171,30 @@ async def delete_form(
     await db.commit()
 
 
+class FieldOrder(BaseModel):
+    field_ids: list[UUID]
+
+
+@router.put("/{form_id}/fields/order")
+async def reorder_fields(
+    form_id: UUID,
+    payload: FieldOrder,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_admin_or_owner),
+):
+    form = await db.get(Form, form_id)
+    if not form or form.tenant_id != current_user.tenant_id:
+        raise HTTPException(status_code=404, detail="Form not found.")
+    result = await db.execute(select(FormField).where(FormField.form_id == form_id))
+    fields = {f.id: f for f in result.scalars()}
+    if set(payload.field_ids) != set(fields) or len(payload.field_ids) != len(fields):
+        raise HTTPException(status_code=400, detail="List every field of the form exactly once.")
+    for position, field_id in enumerate(payload.field_ids):
+        fields[field_id].order = position
+    await db.commit()
+    return {"message": "Fields reordered."}
+
+
 @router.post("/{form_id}/fields", status_code=201)
 async def add_field(
     form_id: UUID,
@@ -179,7 +205,11 @@ async def add_field(
     form = await db.get(Form, form_id)
     if not form or form.tenant_id != current_user.tenant_id:
         raise HTTPException(status_code=404, detail="Form not found.")
-    field = FormField(form_id=form_id, **payload.model_dump())
+    order = payload.order
+    if order is None:
+        last = await db.scalar(select(func.max(FormField.order)).where(FormField.form_id == form_id))
+        order = 0 if last is None else last + 1
+    field = FormField(form_id=form_id, order=order, **payload.model_dump(exclude={"order"}))
     db.add(field)
     await db.commit()
     await db.refresh(field)
@@ -240,51 +270,39 @@ async def submit_response(
     if not form:
         raise HTTPException(status_code=404, detail="Form not found or inactive.")
 
-    # Validate required fields
+    answers = {}
     for field in form.fields:
-        if field.is_required and str(field.id) not in payload.answers:
-            raise HTTPException(status_code=422, detail=f"Field '{field.label}' is required.")
+        value, error = validate_answer(field, payload.answers.get(str(field.id)))
+        if error:
+            raise HTTPException(status_code=422, detail=f"{field.label}: {error}")
+        if value is not None:
+            answers[str(field.id)] = value
 
-    # Resolve or create contact from mapped fields
-    contact_id = None
-    if payload.contact_phone:
-        result = await db.execute(
-            select(Contact).where(
+    # The phone number identifies the contact: given directly, or through a mapped field.
+    phone_raw = payload.contact_phone or next(
+        (answers[str(f.id)] for f in form.fields if f.maps_to == "phone" and str(f.id) in answers), None
+    )
+    contact = None
+    if phone_raw:
+        phone = normalize_phone(str(phone_raw))
+        if not phone:
+            raise HTTPException(status_code=422, detail="Enter a valid phone number.")
+        contact = await db.scalar(
+            select(Contact)
+            .where(
                 Contact.tenant_id == current_user.tenant_id,
-                Contact.phone == payload.contact_phone,
+                Contact.phone.in_(phone_variants(phone)),
             )
+            .limit(1)
         )
-        contact = result.scalar_one_or_none()
         if not contact:
-            # Auto-create contact from mapped form fields
-            name = None
-            email = None
-            for field in form.fields:
-                if field.maps_to == "name":
-                    name = payload.answers.get(str(field.id))
-                elif field.maps_to == "email":
-                    email = payload.answers.get(str(field.id))
-            contact = Contact(
-                tenant_id=current_user.tenant_id,
-                phone=payload.contact_phone,
-                name=name,
-                email=email,
-                source="whatsapp_form",
-            )
+            contact = Contact(tenant_id=current_user.tenant_id, phone=phone, source="whatsapp_form")
             db.add(contact)
             await db.flush()
-        contact_id = contact.id
 
-    response = FormResponse(
-        form_id=form_id,
-        tenant_id=current_user.tenant_id,
-        contact_id=contact_id,
-        answers=payload.answers,
-    )
-    db.add(response)
-    form.response_count = (form.response_count or 0) + 1
+    response = await record_response(db, form, answers, contact)
     await db.commit()
-    return {"id": str(response.id), "contact_id": str(contact_id) if contact_id else None}
+    return {"id": str(response.id), "contact_id": str(contact.id) if contact else None}
 
 
 @router.get("/{form_id}/responses")
@@ -295,24 +313,34 @@ async def list_responses(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin_or_owner),
 ):
-    form = await db.get(Form, form_id)
-    if not form or form.tenant_id != current_user.tenant_id:
+    form = await db.scalar(
+        select(Form)
+        .where(Form.id == form_id, Form.tenant_id == current_user.tenant_id)
+        .options(selectinload(Form.fields))
+    )
+    if not form:
         raise HTTPException(status_code=404, detail="Form not found.")
+    labels = {str(f.id): f.label for f in form.fields}
     result = await db.execute(
-        select(FormResponse)
+        select(FormResponse, Contact)
+        .outerjoin(Contact, Contact.id == FormResponse.contact_id)
         .where(FormResponse.form_id == form_id)
-        .options(selectinload(FormResponse.form))
         .order_by(FormResponse.created_at.desc())
         .offset(skip)
         .limit(limit)
     )
-    responses = result.scalars().all()
     return [
         {
             "id": str(r.id),
             "contact_id": str(r.contact_id) if r.contact_id else None,
+            "contact": {"name": c.name, "phone": c.phone} if c else None,
             "answers": r.answers,
+            # Same answers by question, for display. Fields deleted since keep their id.
+            "answers_by_label": [
+                {"label": labels.get(key, "Deleted field"), "value": value}
+                for key, value in r.answers.items()
+            ],
             "created_at": r.created_at.isoformat(),
         }
-        for r in responses
+        for r, c in result.all()
     ]

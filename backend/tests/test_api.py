@@ -2,73 +2,7 @@
 Production test suite for WapiSend backend.
 Run: pytest tests/ -v
 """
-import pytest
 import uuid
-from httpx import AsyncClient, ASGITransport
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-
-from app.main import app
-from app.database.session import get_db
-from app.database.models import Base
-
-# ── Test database setup ─────────────────────────────────────────────────────
-
-TEST_DB_URL = "postgresql+asyncpg://postgres:postgres@localhost:5432/wapisend_test"
-
-test_engine = create_async_engine(TEST_DB_URL, echo=False)
-TestSessionLocal = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
-
-
-async def override_get_db():
-    async with TestSessionLocal() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-        finally:
-            await session.close()
-
-
-app.dependency_overrides[get_db] = override_get_db
-
-
-@pytest.fixture(scope="session", autouse=True)
-async def setup_db():
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield
-    async with test_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-
-
-@pytest.fixture
-async def client():
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
-        yield c
-
-
-# ── Fixtures ────────────────────────────────────────────────────────────────
-
-@pytest.fixture
-async def registered_tenant(client):
-    """Register a fresh tenant and return auth tokens."""
-    slug_suffix = str(uuid.uuid4())[:8]
-    response = await client.post("/api/auth/signup", json={
-        "company_name": f"Test Company {slug_suffix}",
-        "owner_name": "Test Owner",
-        "owner_email": f"owner_{slug_suffix}@test.com",
-        "password": "testpass123",
-    })
-    assert response.status_code == 201
-    return response.json()
-
-
-@pytest.fixture
-async def auth_headers(registered_tenant):
-    return {"Authorization": f"Bearer {registered_tenant['access_token']}"}
-
 
 # ── Auth tests ──────────────────────────────────────────────────────────────
 
@@ -96,7 +30,7 @@ class TestAuth:
             "owner_email": "another@example.com",
             "password": "pass123456",
         })
-        assert res.status_code in [400, 500]
+        assert res.status_code == 400
 
     async def test_login_success(self, client, registered_tenant):
         user = registered_tenant["user"]

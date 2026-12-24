@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+import hashlib
+from datetime import timedelta
 from typing import Optional
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from passlib.context import CryptContext
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.utils import utcnow
 from app.core.config import settings
 from app.database.models import User, Tenant, Subscription, SubscriptionPlan, SubscriptionStatus
 
@@ -21,8 +23,13 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
+def hash_reset_token(token: str) -> str:
+    """Only the hash is stored, so a database leak does not expose usable reset links."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def create_access_token(user_id: str, tenant_id: str, role: str) -> str:
-    expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     payload = {
         "sub": user_id,
         "tenant_id": tenant_id,
@@ -34,7 +41,7 @@ def create_access_token(user_id: str, tenant_id: str, role: str) -> str:
 
 
 def create_refresh_token(user_id: str) -> str:
-    expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    expire = utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     payload = {"sub": user_id, "exp": expire, "type": "refresh"}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
@@ -97,8 +104,8 @@ async def register_tenant(
         max_agents=2,
         max_conversations_per_month=1000,
         max_whatsapp_numbers=1,
-        current_period_start=datetime.utcnow(),
-        current_period_end=datetime.utcnow() + timedelta(days=14),
+        current_period_start=utcnow(),
+        current_period_end=utcnow() + timedelta(days=14),
     )
     db.add(subscription)
     await db.flush()

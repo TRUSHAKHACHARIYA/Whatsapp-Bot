@@ -1,16 +1,18 @@
-from datetime import datetime, timedelta
-from uuid import UUID
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func
+from sqlalchemy import Date, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.utils import utcnow
 from app.database.session import get_db
 from app.database.models import (
     Message, Conversation, Lead, Campaign, User,
     MessageDirection, LeadStage, CampaignStatus, ConversationStatus
 )
 from app.auth.dependencies import get_current_user
+from app.core.config import settings
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
 
@@ -22,12 +24,13 @@ async def dashboard_stats(
     current_user: User = Depends(get_current_user),
 ):
     tenant_id = current_user.tenant_id
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
 
     # Total messages
     msg_result = await db.execute(
         select(func.count(Message.id)).where(
             Message.tenant_id == tenant_id,
+            Message.is_internal_note.isnot(True),
             Message.created_at >= since,
         )
     )
@@ -65,14 +68,35 @@ async def dashboard_stats(
     # Conversion rate, over the same period
     conversion_rate = round((won_leads / new_leads) * 100, 1) if new_leads else 0.0
 
+    # Same figures for the period just before, so the dashboard can show a trend
+    before = since - timedelta(days=days)
+    previous_messages = await db.scalar(
+        select(func.count(Message.id)).where(
+            Message.tenant_id == tenant_id,
+            Message.is_internal_note.isnot(True),
+            Message.created_at >= before,
+            Message.created_at < since,
+        )
+    ) or 0
+    previous_leads, previous_won = (await db.execute(
+        select(
+            func.count(Lead.id),
+            func.coalesce(func.sum(case((Lead.stage == LeadStage.WON, 1), else_=0)), 0),
+        ).where(Lead.tenant_id == tenant_id, Lead.created_at >= before, Lead.created_at < since)
+    )).one()
+
     # Active campaigns
     active_campaigns_result = await db.execute(
-        select(func.count(Campaign.id)).where(
+        select(Campaign.status, func.count(Campaign.id))
+        .where(
             Campaign.tenant_id == tenant_id,
             Campaign.status.in_([CampaignStatus.RUNNING, CampaignStatus.SCHEDULED]),
         )
+        .group_by(Campaign.status)
     )
-    active_campaigns = active_campaigns_result.scalar() or 0
+    campaigns_by_status = dict(active_campaigns_result.tuples().all())
+    running_campaigns = campaigns_by_status.get(CampaignStatus.RUNNING, 0)
+    scheduled_campaigns = campaigns_by_status.get(CampaignStatus.SCHEDULED, 0)
 
     # Campaign delivery rollup for the period
     campaign_totals_result = await db.execute(
@@ -117,7 +141,9 @@ async def dashboard_stats(
             "conversion_rate": conversion_rate,
         },
         "campaigns": {
-            "active": active_campaigns,
+            "active": running_campaigns + scheduled_campaigns,
+            "running": running_campaigns,
+            "scheduled": scheduled_campaigns,
             "sent": sent_total,
             "delivered": delivered_total,
             "read": read_total,
@@ -128,7 +154,46 @@ async def dashboard_stats(
             "agent_handled": agent_handled,
             "automation_rate": automation_rate,
         },
+        "previous": {
+            "messages": previous_messages,
+            "leads": previous_leads,
+            "conversion_rate": (
+                round((previous_won / previous_leads) * 100, 1) if previous_leads else 0.0
+            ),
+        },
     }
+
+
+@router.get("/timeseries")
+async def message_timeseries(
+    days: int = Query(default=7, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Messages per calendar day, oldest first, including days with none."""
+    tz = settings.REPORTING_TIMEZONE
+    today = utcnow().astimezone(ZoneInfo(tz)).date()
+    first = today - timedelta(days=days - 1)
+    day = cast(func.timezone(tz, Message.created_at), Date)
+
+    result = await db.execute(
+        select(day, Message.direction, func.count(Message.id))
+        .where(
+            Message.tenant_id == current_user.tenant_id,
+            Message.is_internal_note.isnot(True),
+            Message.created_at >= datetime.combine(first, time.min, ZoneInfo(tz)),
+        )
+        .group_by(day, Message.direction)
+    )
+    counts = {(d, direction): n for d, direction, n in result.all()}
+    return [
+        {
+            "date": d.isoformat(),
+            "inbound": counts.get((d, MessageDirection.INBOUND), 0),
+            "outbound": counts.get((d, MessageDirection.OUTBOUND), 0),
+        }
+        for d in (first + timedelta(days=i) for i in range(days))
+    ]
 
 
 @router.get("/agent-performance")
@@ -138,7 +203,7 @@ async def agent_performance(
     current_user: User = Depends(get_current_user),
 ):
     tenant_id = current_user.tenant_id
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
 
     # Conversations assigned per agent — outer join + the date filter in the
     # ON clause (not WHERE) so agents with zero conversations in the period
